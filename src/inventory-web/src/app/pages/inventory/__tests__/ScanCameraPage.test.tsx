@@ -138,13 +138,16 @@ type ItemSeed = { ean: string; name: string; sku?: string; quantity?: number }
 const InventoryInitializer = ({
   children,
   initialItems = [],
+  initialConflictItems = [],
   countType = CountType.Count1,
 }: {
   children: ReactNode
   initialItems?: ItemSeed[]
+  initialConflictItems?: ItemSeed[]
   countType?: CountType
 }) => {
-  const { setSelectedUser, setLocation, setCountType, clearSession, addOrIncrementItem } = useInventory()
+  const { setSelectedUser, setLocation, setCountType, clearSession, addOrIncrementItem, initializeItems } =
+    useInventory()
 
   useLayoutEffect(() => {
     clearSession()
@@ -159,11 +162,26 @@ const InventoryInitializer = ({
     })
   }, [addOrIncrementItem, initialItems])
 
+  // Comptage de résolution : liste des références en écart préremplie à 0, comme sur l'écran de comptage.
+  useEffect(() => {
+    if (initialConflictItems.length === 0) {
+      return
+    }
+    initializeItems(
+      initialConflictItems.map((item) => ({
+        product: { ean: item.ean, name: item.name, sku: item.sku },
+        quantity: item.quantity ?? 0,
+        hasConflict: true,
+      })),
+    )
+  }, [initialConflictItems, initializeItems])
+
   return <>{children}</>
 }
 
 const renderScanCameraPage = (options?: {
   items?: ItemSeed[]
+  conflictItems?: ItemSeed[]
   countType?: CountType
   onItemsChange?: (items: InventoryItem[]) => void
 }) => {
@@ -186,7 +204,11 @@ const renderScanCameraPage = (options?: {
   return render(
     <MemoryRouter initialEntries={[{ pathname: '/inventory/scan-camera' }]}>
       <InventoryProvider>
-        <InventoryInitializer initialItems={options?.items} countType={options?.countType}>
+        <InventoryInitializer
+          initialItems={options?.items}
+          initialConflictItems={options?.conflictItems}
+          countType={options?.countType}
+        >
           <ItemsObserver />
           <LocationDisplay />
           <ScanCameraPage />
@@ -683,5 +705,77 @@ describe('ScanCameraPage', () => {
 
     await waitFor(() => expect(screen.getByTestId('current-path')).toHaveTextContent('/inventory/session'))
     expect(cameraState.stop).toHaveBeenCalled()
+  })
+})
+
+describe('ScanCameraPage - comptage de résolution', () => {
+  const conflictItems: ItemSeed[] = [
+    { ean: '1000000000001', name: 'Référence A' },
+    { ean: clapProduct.ean, name: clapProduct.name, sku: clapProduct.sku },
+  ]
+
+  it('valide la référence lue sans la faire remonter en tête de liste', async () => {
+    fetchProductByEanMock.mockResolvedValue(clapProduct)
+    startInventoryRunMock.mockResolvedValue({ runId: 'run-c4' })
+    let latestItems: InventoryItem[] = []
+    renderScanCameraPage({
+      countType: 4 as CountType,
+      conflictItems,
+      onItemsChange: (items) => (latestItems = items),
+    })
+
+    await waitFor(() => expect(latestItems).toHaveLength(2))
+    await waitForScanner()
+    await detect(clapProduct.ean)
+    await userEvent.click(await screen.findByTestId('scan-sheet-confirm'))
+
+    await waitFor(() => expect(latestItems.find((item) => item.product.ean === clapProduct.ean)?.quantity).toBe(1))
+    expect(latestItems.map((item) => item.product.ean)).toEqual(['1000000000001', clapProduct.ean])
+    expect(latestItems[1]?.validatedAt).toEqual(expect.any(String))
+    expect(latestItems[0]?.validatedAt).toBeUndefined()
+  })
+
+  it('annuler remet la référence à compter avec sa quantité d’avant', async () => {
+    fetchProductByEanMock.mockResolvedValue(clapProduct)
+    startInventoryRunMock.mockResolvedValue({ runId: 'run-c4' })
+    let latestItems: InventoryItem[] = []
+    renderScanCameraPage({
+      countType: 4 as CountType,
+      conflictItems,
+      onItemsChange: (items) => (latestItems = items),
+    })
+
+    await waitFor(() => expect(latestItems).toHaveLength(2))
+    await waitForScanner()
+    await detect(clapProduct.ean)
+    await userEvent.click(await screen.findByTestId('scan-sheet-confirm'))
+    await waitFor(() => expect(latestItems[1]?.validatedAt).toEqual(expect.any(String)))
+
+    await userEvent.click(screen.getByTestId('scan-undo'))
+
+    await waitFor(() => expect(latestItems[1]?.validatedAt).toBeUndefined())
+    expect(latestItems[1]?.quantity).toBe(0)
+    expect(latestItems).toHaveLength(2)
+  })
+
+  it('laisse à valider un produit hors de la liste des écarts', async () => {
+    const outOfList: Product = { ean: '2000000000002', name: 'Produit hors liste', sku: 'HORS-LISTE' }
+    fetchProductByEanMock.mockResolvedValue(outOfList)
+    startInventoryRunMock.mockResolvedValue({ runId: 'run-c4' })
+    let latestItems: InventoryItem[] = []
+    renderScanCameraPage({
+      countType: 4 as CountType,
+      conflictItems,
+      onItemsChange: (items) => (latestItems = items),
+    })
+
+    await waitFor(() => expect(latestItems).toHaveLength(2))
+    await waitForScanner()
+    await detect(outOfList.ean)
+    await userEvent.click(await screen.findByTestId('scan-sheet-confirm'))
+
+    await waitFor(() => expect(latestItems).toHaveLength(3))
+    expect(latestItems[0]?.product.ean).toBe(outOfList.ean)
+    expect(latestItems[0]?.validatedAt).toBeUndefined()
   })
 })

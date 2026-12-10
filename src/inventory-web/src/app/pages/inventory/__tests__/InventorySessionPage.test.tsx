@@ -19,6 +19,7 @@ import type { ShopUser } from '@/types/user'
 const getConflictZoneDetailMock = vi.spyOn(inventoryApi, 'getConflictZoneDetail')
 const fetchProductByEanMock = vi.spyOn(inventoryApi, 'fetchProductByEan')
 const completeInventoryRunMock = vi.spyOn(inventoryApi, 'completeInventoryRun')
+const startInventoryRunMock = vi.spyOn(inventoryApi, 'startInventoryRun')
 const shopMock: Shop = { id: 'shop-test', name: 'Boutique test', kind: 'boutique' }
 
 const inventoryControls: Partial<Pick<InventoryContextValue, 'setCountType' | 'initializeItems'>> = {}
@@ -27,6 +28,7 @@ afterAll(() => {
   getConflictZoneDetailMock.mockRestore()
   fetchProductByEanMock.mockRestore()
   completeInventoryRunMock.mockRestore()
+  startInventoryRunMock.mockRestore()
 })
 
 afterEach(() => {
@@ -210,14 +212,14 @@ describe('InventorySessionPage - conflits', () => {
     expect(summaryContent).toContain('8')
   })
 
-  it('masque les options de scan lors du troisième comptage', async () => {
+  it('propose le scan au troisième comptage, comme aux comptages suivants', async () => {
     renderSessionPage(CountType.Count3)
 
     const conflictHeaders = await screen.findAllByText(/Zone en conflit/i)
     expect(conflictHeaders.length).toBeGreaterThan(0)
-    expect(screen.queryByLabelText(/Scanner \(douchette ou saisie\)/i)).not.toBeInTheDocument()
-    expect(screen.queryByTestId('btn-open-manual')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('btn-scan-camera')).not.toBeInTheDocument()
+    expect(screen.getByLabelText(/Scanner \(douchette ou saisie\)/i)).toBeInTheDocument()
+    expect(screen.getByTestId('btn-scan-camera')).toBeInTheDocument()
+    expect(screen.getByTestId('btn-open-catalogue')).toBeInTheDocument()
   })
 
   it('préremplit les références en conflit avec une quantité à zéro', async () => {
@@ -333,6 +335,170 @@ describe('InventorySessionPage - conflits', () => {
     ])
     expect(payload?.countType).toBe(CountType.Count3)
   })
+})
+
+describe('InventorySessionPage - comptage de résolution : liste figée et validation', () => {
+  const EAN_A = '0123456789012'
+  const EAN_B = '0001112223334'
+
+  beforeEach(() => {
+    fetchProductByEanMock.mockReset()
+    getConflictZoneDetailMock.mockReset()
+    completeInventoryRunMock.mockReset()
+    startInventoryRunMock.mockReset()
+    getConflictZoneDetailMock.mockResolvedValue({
+      locationId: baseLocation.id,
+      locationCode: baseLocation.code,
+      locationLabel: baseLocation.label,
+      items: [
+        { productId: 'prod-a', ean: EAN_A, qtyC1: 4, qtyC2: 6, delta: -2, sku: 'SKU-A' },
+        { productId: 'prod-b', ean: EAN_B, qtyC1: 0, qtyC2: 2, delta: -2, sku: 'SKU-B' },
+      ],
+    })
+    fetchProductByEanMock.mockImplementation(async (ean) => ({
+      ean,
+      name: ean === EAN_A ? 'Produit A' : ean === EAN_B ? 'Produit B' : `Produit ${ean}`,
+      sku: `SKU-${ean}`,
+    }))
+  })
+
+  const toCountEans = () =>
+    within(screen.getByTestId('conflict-to-count-list'))
+      .queryAllByTestId('scanned-item')
+      .map((element) => element.getAttribute('data-ean'))
+
+  const validatedEans = () =>
+    within(screen.getByTestId('conflict-validated-list'))
+      .queryAllByTestId('scanned-item')
+      .map((element) => element.getAttribute('data-ean'))
+
+  const rowFor = (ean: string) => {
+    const row = screen
+      .getAllByTestId('scanned-item')
+      .find((element) => element.getAttribute('data-ean') === ean)
+    if (!row) {
+      throw new Error(`Ligne ${ean} introuvable`)
+    }
+    return row
+  }
+
+  const waitForConflictRows = async () => {
+    await waitFor(() => expect(screen.getAllByTestId('scanned-item')).toHaveLength(2))
+  }
+
+  it('garde l’ordre de la liste quand une quantité change', async () => {
+    const user = userEvent.setup()
+    renderSessionPage(CountType.Count3)
+    await waitForConflictRows()
+
+    await user.click(within(rowFor(EAN_B)).getByRole('button', { name: 'Ajouter' }))
+
+    expect(toCountEans()).toEqual([EAN_A, EAN_B])
+    expect(within(rowFor(EAN_B)).getByTestId('quantity-input')).toHaveValue('1')
+  })
+
+  it('déplace la ligne dans « Déjà validés » avec le bouton OK', async () => {
+    const user = userEvent.setup()
+    renderSessionPage(CountType.Count3)
+    await waitForConflictRows()
+
+    await user.click(within(rowFor(EAN_A)).getByTestId('btn-validate-item'))
+
+    expect(toCountEans()).toEqual([EAN_B])
+    expect(validatedEans()).toEqual([EAN_A])
+  })
+
+  it('garde une référence en écart à 0 quand on appuie sur − ou qu’on saisit 0', async () => {
+    const user = userEvent.setup()
+    renderSessionPage(CountType.Count3)
+    await waitForConflictRows()
+
+    await user.click(within(rowFor(EAN_A)).getByRole('button', { name: 'Retirer' }))
+    expect(toCountEans()).toEqual([EAN_A, EAN_B])
+    expect(within(rowFor(EAN_A)).getByTestId('quantity-input')).toHaveValue('0')
+
+    const inputB = within(rowFor(EAN_B)).getByTestId('quantity-input')
+    await user.click(within(rowFor(EAN_B)).getByRole('button', { name: 'Ajouter' }))
+    // Remplace le « 1 » affiché par « 0 », comme un opérateur qui corrige la saisie.
+    await user.type(inputB, '0{Enter}', { initialSelectionStart: 0, initialSelectionEnd: 1 })
+    expect(toCountEans()).toEqual([EAN_A, EAN_B])
+    expect(within(rowFor(EAN_B)).getByTestId('quantity-input')).toHaveValue('0')
+  })
+
+  it('valide la quantité saisie avant de passer la ligne en « Déjà validés »', async () => {
+    const user = userEvent.setup()
+    renderSessionPage(CountType.Count3)
+    await waitForConflictRows()
+
+    const input = within(rowFor(EAN_A)).getByTestId('quantity-input')
+    await user.clear(input)
+    await user.type(input, '5')
+    await user.click(within(rowFor(EAN_A)).getByTestId('btn-validate-item'))
+
+    expect(validatedEans()).toEqual([EAN_A])
+    expect(within(rowFor(EAN_A)).getByTestId('quantity-input')).toHaveValue('5')
+  })
+
+  it('laisse une ligne validée modifiable sans la renvoyer dans « À compter »', async () => {
+    const user = userEvent.setup()
+    renderSessionPage(CountType.Count3)
+    await waitForConflictRows()
+
+    await user.click(within(rowFor(EAN_A)).getByTestId('btn-validate-item'))
+    await user.click(within(rowFor(EAN_A)).getByRole('button', { name: 'Ajouter' }))
+
+    expect(validatedEans()).toEqual([EAN_A])
+    expect(within(rowFor(EAN_A)).getByTestId('quantity-input')).toHaveValue('1')
+  })
+
+  it('avertit à la clôture quand des références ne sont pas validées', async () => {
+    const user = userEvent.setup()
+    renderSessionPage(CountType.Count3)
+    await waitForConflictRows()
+
+    await user.click(within(rowFor(EAN_A)).getByTestId('btn-validate-item'))
+    await user.click(screen.getByTestId('btn-complete-run'))
+
+    const warning = await screen.findByTestId('completion-unvalidated-warning')
+    expect(warning.textContent).toContain('1 référence non validée')
+  })
+
+  it('n’affiche pas d’avertissement quand toutes les références sont validées', async () => {
+    const user = userEvent.setup()
+    renderSessionPage(CountType.Count3)
+    await waitForConflictRows()
+
+    await user.click(within(rowFor(EAN_A)).getByTestId('btn-validate-item'))
+    await user.click(within(rowFor(EAN_B)).getByTestId('btn-validate-item'))
+    await user.click(screen.getByTestId('btn-complete-run'))
+
+    await screen.findAllByTestId('btn-confirm-complete')
+    expect(screen.queryByTestId('completion-unvalidated-warning')).not.toBeInTheDocument()
+  })
+
+  it.each([3, 4])(
+    'comptage %i : un produit relu reste à sa place, un produit hors liste arrive en tête avec un message',
+    async (countType) => {
+    startInventoryRunMock.mockResolvedValue({ runId: `run-c${countType}` } as Awaited<
+      ReturnType<typeof inventoryApi.startInventoryRun>
+    >)
+    const user = userEvent.setup()
+    renderSessionPage(countType as CountType)
+    await waitForConflictRows()
+
+    const scanInput = screen.getByLabelText(/Scanner \(douchette ou saisie\)/i)
+    await user.type(scanInput, EAN_B)
+    await waitFor(() => expect(screen.getByTestId('status-message').textContent).toContain('Produit B'))
+    expect(toCountEans()).toEqual([EAN_A, EAN_B])
+    await waitFor(() => expect(rowFor(EAN_B)).toHaveAttribute('data-highlighted', 'true'))
+
+    const outOfListEan = '9998887776665'
+    await user.type(scanInput, outOfListEan)
+    await waitFor(() => expect(toCountEans()).toEqual([outOfListEan, EAN_A, EAN_B]))
+    expect(within(rowFor(outOfListEan)).getByTestId('out-of-list-notice')).toBeInTheDocument()
+    expect(within(rowFor(EAN_A)).queryByTestId('out-of-list-notice')).not.toBeInTheDocument()
+    },
+  )
 })
 
 describe('InventorySessionPage - catalogue', () => {

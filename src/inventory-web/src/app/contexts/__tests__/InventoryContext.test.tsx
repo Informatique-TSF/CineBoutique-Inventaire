@@ -52,6 +52,82 @@ describe('InventoryContext', () => {
     expect(result.current.items[0]?.quantity).toBe(5)
   })
 
+  it('valide puis dévalide une ligne sans changer l’ordre de la liste', () => {
+    const { result } = renderInventory()
+    const first: Product = { ean: '1111111111111', name: 'Premier' }
+    const second: Product = { ean: '2222222222222', name: 'Second' }
+
+    act(() => {
+      result.current.setSelectedUser(createUser({ id: 'dddddddd-dddd-dddd-dddd-dddddddddddd' }))
+    })
+    act(() => {
+      result.current.initializeItems([
+        { product: first, quantity: 0, hasConflict: true },
+        { product: second, quantity: 0, hasConflict: true },
+      ])
+    })
+
+    act(() => {
+      result.current.setItemValidated('2222222222222', true)
+    })
+    expect(result.current.items.map((item) => item.product.ean)).toEqual(['1111111111111', '2222222222222'])
+    expect(result.current.items[0]?.validatedAt).toBeUndefined()
+    expect(typeof result.current.items[1]?.validatedAt).toBe('string')
+
+    act(() => {
+      result.current.setItemValidated('2222222222222', false)
+    })
+    expect(result.current.items[1]?.validatedAt).toBeUndefined()
+  })
+
+  it('laisse un produit relu à sa place quand promote vaut false', () => {
+    const { result } = renderInventory()
+    const first: Product = { ean: '1111111111111', name: 'Premier' }
+    const second: Product = { ean: '2222222222222', name: 'Second' }
+
+    act(() => {
+      result.current.setSelectedUser(createUser({ id: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee' }))
+    })
+    act(() => {
+      result.current.initializeItems([
+        { product: first, quantity: 0, hasConflict: true },
+        { product: second, quantity: 0, hasConflict: true },
+      ])
+    })
+
+    act(() => {
+      result.current.addOrIncrementItem(second, { quantity: 3, promote: false })
+    })
+    expect(result.current.items.map((item) => item.product.ean)).toEqual(['1111111111111', '2222222222222'])
+    expect(result.current.items[1]?.quantity).toBe(3)
+
+    act(() => {
+      result.current.addOrIncrementItem(second, { quantity: 1 })
+    })
+    expect(result.current.items[0]?.product.ean).toBe('2222222222222')
+  })
+
+  it('signale un produit déjà présent même quand une autre mise à jour est en attente', () => {
+    const { result } = renderInventory()
+
+    act(() => {
+      result.current.setSelectedUser(createUser({ id: 'ffffffff-ffff-ffff-ffff-ffffffffffff' }))
+    })
+    act(() => {
+      result.current.addOrIncrementItem(sampleProduct)
+    })
+
+    let status: string | null = null
+    act(() => {
+      // Démarrage du run juste avant le scan, comme au premier scan d'un comptage.
+      result.current.setSessionId('run-1')
+      status = result.current.addOrIncrementItem(sampleProduct).status
+    })
+
+    expect(status).toBe('existing')
+    expect(result.current.items).toHaveLength(1)
+  })
+
   it('restores scanned items when switching users', () => {
     const { result } = renderInventory()
     const getInventory = () => result.current

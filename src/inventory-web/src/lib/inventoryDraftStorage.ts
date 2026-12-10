@@ -142,6 +142,7 @@ const DraftItemSchema = z.object({
   isManual: z.boolean(),
   addedAt: z.number(),
   hasConflict: z.boolean().optional(),
+  validatedAt: z.string().optional(),
 })
 
 const DraftShopUserSchema = z.object({
@@ -214,6 +215,7 @@ const toSnapshot = (parsed: ParsedDraftSnapshot): InventoryDraftSnapshot => ({
     isManual: item.isManual,
     addedAt: item.addedAt,
     hasConflict: item.hasConflict,
+    validatedAt: item.validatedAt,
   })),
 })
 

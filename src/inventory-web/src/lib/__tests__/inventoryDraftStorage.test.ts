@@ -101,6 +101,20 @@ describe('inventoryDraftStorage', () => {
     expect(typeof loaded?.savedAt).toBe('string')
   })
 
+  it('conserve l’état « validé » des lignes de comptage de résolution', () => {
+    const validated: InventoryItem = {
+      ...buildItem('0001', 0),
+      hasConflict: true,
+      validatedAt: '2026-12-10T09:30:00.000Z',
+    }
+    const pending: InventoryItem = { ...buildItem('0002', 4), hasConflict: true }
+    saveInventoryDraft(shopId, buildPayload({ countType: 3, items: [validated, pending] }))
+
+    const loaded = loadInventoryDraft(shopId)
+    expect(loaded?.items[0]?.validatedAt).toBe('2026-12-10T09:30:00.000Z')
+    expect(loaded?.items[1]?.validatedAt).toBeUndefined()
+  })
+
   it('conserve les instantanés des autres utilisateurs', () => {
     saveInventoryDraft(
       shopId,

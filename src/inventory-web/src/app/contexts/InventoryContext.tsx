@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { InventoryItem, InventoryLogEntry, InventoryLogEventType, Location, Product } from '../types/inventory'
 
@@ -44,15 +44,18 @@ export interface InventoryContextValue {
   /**
    * Ajoute un produit à la session. Sans `quantity`, une relecture d’un produit déjà présent
    * ne change pas sa quantité ; avec `quantity`, cette quantité est ajoutée (ou fixée pour un nouveau produit).
+   * Un produit déjà présent remonte en tête de liste, sauf avec `promote: false`.
    */
   addOrIncrementItem: (
     product: Product,
-    options?: { isManual?: boolean; quantity?: number },
+    options?: { isManual?: boolean; quantity?: number; promote?: boolean },
   ) => InventoryItemMutationResult
   initializeItems: (
     entries: Array<{ product: Product; quantity?: number; isManual?: boolean; hasConflict?: boolean }>,
   ) => void
   setQuantity: (ean: string, quantity: number, options?: { promote?: boolean }) => void
+  /** Comptage de résolution : marque (ou démarque) une ligne comme validée, sans la déplacer. */
+  setItemValidated: (ean: string, validated: boolean) => void
   removeItem: (ean: string) => void
   reset: () => void
   clearSession: (options?: { preserveSnapshot?: boolean }) => void
@@ -210,6 +213,11 @@ const loadInitialState = (): InventoryState => {
 
 export const InventoryProvider = ({ children }: { children: ReactNode }) => {
   const [state, setState] = useState<InventoryState>(() => loadInitialState())
+  // Dernière liste affichée : sert à répondre à addOrIncrementItem quand React diffère la mise à jour.
+  const latestItemsRef = useRef(state.items)
+  useLayoutEffect(() => {
+    latestItemsRef.current = state.items
+  }, [state.items])
   const pendingDraftFlushRef = useRef<(() => void) | null>(null)
   const draftFlushTimerRef = useRef<number | null>(null)
 
@@ -360,7 +368,10 @@ export const InventoryProvider = ({ children }: { children: ReactNode }) => {
   }, [])
 
   const addOrIncrementItem = useCallback(
-    (product: Product, options?: { isManual?: boolean; quantity?: number }): InventoryItemMutationResult => {
+    (
+      product: Product,
+      options?: { isManual?: boolean; quantity?: number; promote?: boolean },
+    ): InventoryItemMutationResult => {
       let mutationResult: InventoryItemMutationResult | null = null
       const addedQuantity =
         typeof options?.quantity === 'number' && Number.isFinite(options.quantity) && options.quantity > 0
@@ -377,11 +388,14 @@ export const InventoryProvider = ({ children }: { children: ReactNode }) => {
             lastScanAt: timestamp,
             isManual: existing.isManual || Boolean(options?.isManual),
           }
-          const remaining = prev.items.filter((_, index) => index !== existingIndex)
+          const promote = options?.promote ?? true
+          const items = promote
+            ? [updated, ...prev.items.filter((_, index) => index !== existingIndex)]
+            : prev.items.map((entry, index) => (index === existingIndex ? updated : entry))
           mutationResult = { status: 'existing', item: updated }
           return {
             ...prev,
-            items: [updated, ...remaining],
+            items,
             pendingSnapshotUserId: null,
             logs: prependLogEntry(prev.logs, {
               type: 'item-rescanned',
@@ -424,6 +438,18 @@ export const InventoryProvider = ({ children }: { children: ReactNode }) => {
         }
       })
       if (!mutationResult) {
+        // React n'a pas appliqué la mise à jour tout de suite (une autre était en attente) :
+        // on répond d'après la dernière liste affichée.
+        const existing = latestItemsRef.current.find((item) => item.product.ean === product.ean)
+        if (existing) {
+          return {
+            status: 'existing',
+            item: {
+              ...existing,
+              quantity: addedQuantity === null ? existing.quantity : existing.quantity + addedQuantity,
+            },
+          }
+        }
         return {
           status: 'added',
           item: {
@@ -505,6 +531,42 @@ export const InventoryProvider = ({ children }: { children: ReactNode }) => {
     },
     [],
   )
+
+  const setItemValidated = useCallback((ean: string, validated: boolean) => {
+    setState((prev) => {
+      const index = prev.items.findIndex((item) => item.product.ean === ean)
+      if (index < 0) {
+        return prev
+      }
+
+      const existing = prev.items[index]
+      if (Boolean(existing.validatedAt) === validated) {
+        return prev
+      }
+
+      const updated: InventoryItem = validated
+        ? { ...existing, validatedAt: new Date().toISOString() }
+        : { ...existing, validatedAt: undefined }
+
+      return {
+        ...prev,
+        items: prev.items.map((entry, itemIndex) => (itemIndex === index ? updated : entry)),
+        pendingSnapshotUserId: null,
+        logs: prependLogEntry(prev.logs, {
+          type: 'item-validated',
+          message: validated
+            ? `${updated.product.name} validé (EAN ${updated.product.ean}) : quantité ${updated.quantity}`
+            : `${updated.product.name} remis à compter (EAN ${updated.product.ean})`,
+          context: {
+            ean: updated.product.ean,
+            productName: updated.product.name,
+            quantity: updated.quantity,
+            isManual: updated.isManual,
+          },
+        }),
+      }
+    })
+  }, [])
 
   const removeItem = useCallback((ean: string) => {
     setState((prev) => {
@@ -630,6 +692,7 @@ export const InventoryProvider = ({ children }: { children: ReactNode }) => {
       addOrIncrementItem,
       initializeItems,
       setQuantity,
+      setItemValidated,
       removeItem,
       reset,
       clearSession,
@@ -650,6 +713,7 @@ export const InventoryProvider = ({ children }: { children: ReactNode }) => {
       setLocation,
       initializeItems,
       setQuantity,
+      setItemValidated,
       setSelectedUser,
       setSessionId,
     ],

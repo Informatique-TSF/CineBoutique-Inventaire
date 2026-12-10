@@ -171,6 +171,8 @@ export interface InventoryItem {
   isManual: boolean
   addedAt: number
   hasConflict?: boolean
+  /** Comptage de résolution (C3+) : date de validation de la ligne par le bouton OK. */
+  validatedAt?: string
 }
 
 export type InventoryLogEventType =
@@ -178,6 +180,7 @@ export type InventoryLogEventType =
   | 'item-added'
   | 'item-rescanned'
   | 'item-quantity-updated'
+  | 'item-validated'
   | 'item-removed'
 
 export interface InventoryLogEntryContext {
