@@ -545,6 +545,9 @@ describe('InventorySessionPage - comptage de résolution : liste figée et valid
     await waitFor(() => expect(screen.getByTestId('status-message').textContent).toContain('Produit B'))
     expect(toCountEans()).toEqual([EAN_A, EAN_B])
     await waitFor(() => expect(rowFor(EAN_B)).toHaveAttribute('data-highlighted', 'true'))
+    // Le curseur passe sur la quantité de la ligne relue (à l'image suivante) : on attend ce déplacement
+    // avant de revenir dans le champ de scan, sinon la frappe suivante peut finir dans la quantité.
+    await waitFor(() => expect(within(rowFor(EAN_B)).getByTestId('quantity-input')).toHaveFocus())
 
     const outOfListEan = '9998887776665'
     await user.type(scanInput, outOfListEan)
