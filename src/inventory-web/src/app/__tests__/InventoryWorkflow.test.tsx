@@ -702,6 +702,12 @@ describe("Workflow d'inventaire", () => {
     expect(startLocationId).toBe(conflictZone.id)
     expect(startPayload.countType).toBe(4)
 
+    // Comptage de résolution : chaque ligne doit être validée avec OK avant de pouvoir terminer.
+    for (const validateButton of within(activeSession).getAllByTestId('btn-validate-item')) {
+      fireEvent.click(validateButton)
+    }
+    await waitFor(() => expect(within(activeSession).queryAllByTestId('btn-validate-item')).toHaveLength(0))
+
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     try {
       const finishButton = await within(activeSession).findByTestId('btn-complete-run')

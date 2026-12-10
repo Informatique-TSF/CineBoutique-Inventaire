@@ -2,7 +2,7 @@ import { clsx } from 'clsx'
 import type { ButtonHTMLAttributes } from 'react'
 import { forwardRef } from 'react'
 
-type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger'
+type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger' | 'success'
 type ButtonSize = 'sm' | 'md' | 'lg'
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -32,6 +32,8 @@ const variantClasses: Record<ButtonVariant, string> = {
     'bg-transparent text-(--cb-text) shadow-none hover:bg-(--cb-surface-soft) hover:text-brand-600 focus-visible:ring-transparent dark:hover:text-brand-200',
   danger:
     'bg-red-600 text-white shadow-soft hover:-translate-y-0.5 hover:bg-red-500 focus-visible:ring-red-300 focus-visible:ring-offset-(--cb-surface) active:translate-y-0 dark:bg-red-500 dark:hover:bg-red-400',
+  success:
+    'bg-emerald-600 text-white shadow-soft hover:-translate-y-0.5 hover:bg-emerald-500 focus-visible:ring-emerald-300 focus-visible:ring-offset-(--cb-surface) active:translate-y-0 dark:bg-emerald-500 dark:hover:bg-emerald-400',
 }
 
 /**

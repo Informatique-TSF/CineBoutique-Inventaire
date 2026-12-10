@@ -39,15 +39,7 @@ import { useShop } from '@/state/ShopContext'
 /** Durée du surlignage d'une ligne relue au comptage de résolution. */
 const HIGHLIGHT_DURATION_MS = 2500
 
-/**
- * Avertissement de clôture d'un comptage de résolution avec des lignes non validées.
- * Ces lignes sont envoyées avec la quantité affichée (0 compris), comme avant l'ajout du bouton OK.
- * Décision métier en attente : les envoyer quand même ou les laisser en écart (non envoyées).
- */
-const formatUnvalidatedWarning = (count: number) =>
-  count > 1
-    ? `${count} références non validées. Elles seront enregistrées avec la quantité affichée (0 si elles n’ont pas été recomptées).`
-    : `1 référence non validée. Elle sera enregistrée avec la quantité affichée (0 si elle n’a pas été recomptée).`
+const formatReferenceCount = (count: number) => `${count} référence${count > 1 ? 's' : ''}`
 
 const DEV_API_UNREACHABLE_HINT =
   "Impossible de joindre l’API : vérifie que le backend tourne (curl http://localhost:8080/healthz) ou que le proxy Vite est actif."
@@ -1504,6 +1496,15 @@ export const InventorySessionPage = () => {
     [clearQuantityDraft, isConflictResolutionMode, keepsZeroQuantity, removeItem, setQuantity],
   )
 
+  const handleEditValidatedItem = useCallback(
+    (ean: string) => {
+      // La ligne revient à sa place dans la liste à compter ; on la montre et on place le curseur sur la quantité.
+      setItemValidated(ean, false)
+      pendingFocusEanRef.current = ean
+    },
+    [setItemValidated],
+  )
+
   const handleValidateItem = useCallback(
     (ean: string) => {
       // Sur iPhone, toucher un bouton ne fait pas perdre le focus au champ : on enregistre la saisie en cours.
@@ -1611,7 +1612,9 @@ export const InventorySessionPage = () => {
     items.length > 0 &&
     (isConflictResolutionMode || hasPositiveQuantity) &&
     !completionLoading &&
-    (!isConflictResolutionMode || conflictPrefillStatus === 'loaded')
+    (!isConflictResolutionMode || conflictPrefillStatus === 'loaded') &&
+    // Comptage de résolution : chaque ligne doit être validée avec OK (à 0 compris) avant de terminer.
+    (!isConflictResolutionMode || toCountItems.length === 0)
 
   const resumeBanner = useMemo(() => {
     if (!restoredDraft) {
@@ -1705,6 +1708,26 @@ export const InventorySessionPage = () => {
     )
   }, [dismissRestoredDraft, handleRestartRun, items.length, restartingRun, restoredDraft, resumeCheck])
 
+  const remainingToValidate = isConflictResolutionMode ? toCountItems.length : 0
+  const completeRunFooter = (
+    <div className="flex flex-col items-end gap-2">
+      {remainingToValidate > 0 && (
+        <p className="text-sm text-slate-600 dark:text-slate-400" data-testid="complete-run-blocked-hint">
+          Encore {formatReferenceCount(remainingToValidate)} à valider avec OK avant de terminer le comptage.
+        </p>
+      )}
+      <Button
+        data-testid="btn-complete-run"
+        className="py-3"
+        disabled={!canCompleteRun}
+        aria-disabled={!canCompleteRun}
+        onClick={handleOpenCompletionConfirmation}
+      >
+        {completionLoading ? 'Enregistrement…' : 'Terminer ce comptage'}
+      </Button>
+    </div>
+  )
+
   const renderItemRow = (item: InventoryItem) => {
     const skuDisplay = formatIdentifierForDisplay(item.product.sku)
     const eanDisplay = formatIdentifierForDisplay(item.product.ean)
@@ -1737,6 +1760,8 @@ export const InventorySessionPage = () => {
     const isValidated = Boolean(item.validatedAt)
     const isHighlighted = highlightedEan === item.product.ean
     const isOutOfConflictList = isConflictResolutionMode && !item.hasConflict
+    // Comptage de résolution : une ligne validée s'affiche en lecture seule, avec « Modifier ».
+    const showValidatedSummary = isConflictResolutionMode && isValidated
 
     return (
       <li
@@ -1744,7 +1769,9 @@ export const InventorySessionPage = () => {
         className={`rounded-2xl border p-3 shadow-sm transition-colors md:rounded-3xl md:p-4 ${
           isHighlighted
             ? 'border-brand-300 bg-brand-50 ring-2 ring-brand-400 dark:border-brand-400 dark:bg-brand-500/10'
-            : 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900/60'
+            : showValidatedSummary
+              ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-500/30 dark:bg-emerald-500/10'
+              : 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900/60'
         }`}
         data-testid="scanned-item"
         data-highlighted={isHighlighted ? 'true' : undefined}
@@ -1782,8 +1809,8 @@ export const InventorySessionPage = () => {
                   {inlineConflictSummary.runs.map((run, index) => (
                     <Fragment key={run.key}>
                       <span className="inline-flex items-baseline gap-1">
-                        <span className="text-[11px] font-semibold uppercase tracking-wide text-rose-500 dark:text-rose-200">
-                          C{run.countType}
+                        <span className="text-[11px] font-semibold tracking-wide text-rose-500 dark:text-rose-200">
+                          c{run.countType}
                         </span>
                         <span className="text-base leading-none text-rose-700 dark:text-rose-100">
                           {run.quantity}
@@ -1796,6 +1823,30 @@ export const InventorySessionPage = () => {
                   ))}
                 </div>
               )}
+              {showValidatedSummary ? (
+                <>
+                  <span
+                    className="inline-flex items-baseline gap-1.5 text-base font-semibold text-emerald-700 dark:text-emerald-200"
+                    data-testid="validated-quantity"
+                  >
+                    <span aria-hidden>✓</span>
+                    {' '}c{countType}{' '}
+                    <strong className="text-2xl leading-none">{item.quantity}</strong>
+                    {' '}
+                    {item.quantity > 1 ? 'unités' : 'unité'}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="px-5"
+                    onClick={() => handleEditValidatedItem(item.product.ean)}
+                    aria-label={`Modifier ${item.product.name}`}
+                  >
+                    Modifier
+                  </Button>
+                </>
+              ) : (
               <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.25em] text-slate-400 dark:text-slate-500 sm:hidden">
                   Quantité
@@ -1836,9 +1887,11 @@ export const InventorySessionPage = () => {
                   </Button>
                 </div>
               </div>
+              )}
               {isConflictResolutionMode && !isValidated && (
                 <Button
                   type="button"
+                  variant="success"
                   className="tap-highlight-none no-focus-ring h-11 px-5 text-base font-semibold sm:h-9"
                   onClick={() => handleValidateItem(item.product.ean)}
                   data-testid="btn-validate-item"
@@ -1846,15 +1899,6 @@ export const InventorySessionPage = () => {
                 >
                   OK
                 </Button>
-              )}
-              {isConflictResolutionMode && isValidated && (
-                <span
-                  className="inline-flex items-center justify-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
-                  data-testid="validated-badge"
-                >
-                  <span aria-hidden>✓</span>
-                  Validé
-                </span>
               )}
             </div>
           </div>
@@ -2150,7 +2194,9 @@ export const InventorySessionPage = () => {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex flex-col gap-1">
             <h3 className="text-xl font-semibold text-slate-900 dark:text-white">Articles scannés</h3>
-            <span className="text-sm text-slate-600 dark:text-slate-400">{items.length} références</span>
+            <span className="text-sm text-slate-600 dark:text-slate-400">
+              {isConflictResolutionMode ? formatReferenceCount(toCountItems.length) : `${items.length} références`}
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-3 sm:justify-end" />
         </div>
@@ -2165,58 +2211,47 @@ export const InventorySessionPage = () => {
           />
         )}
         {isConflictResolutionMode && displayedItems.length > 0 ? (
-          <div className="space-y-5">
-            <section className="space-y-2.5" aria-labelledby="conflict-to-count-title">
-              <h4
-                id="conflict-to-count-title"
-                className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300"
-              >
-                À compter ({toCountItems.length})
-              </h4>
-              {toCountItems.length === 0 && (
-                <p className="text-sm text-slate-500 dark:text-slate-400">Toutes les références sont validées.</p>
-              )}
-              <ul className="flex flex-col gap-2.5 md:gap-3" data-testid="conflict-to-count-list">
-                {toCountItems.map(renderItemRow)}
-              </ul>
-            </section>
-            <section
-              className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-700"
-              aria-labelledby="conflict-validated-title"
-            >
-              <h4
-                id="conflict-validated-title"
-                className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300"
-              >
-                Déjà validés ({validatedItems.length})
-              </h4>
-              {validatedItems.length === 0 && (
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Les références validées avec OK apparaissent ici. Elles restent modifiables.
-                </p>
-              )}
-              <ul className="flex flex-col gap-2.5 md:gap-3" data-testid="conflict-validated-list">
-                {validatedItems.map(renderItemRow)}
-              </ul>
-            </section>
-          </div>
+          <>
+            {toCountItems.length === 0 && (
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Toutes les références sont validées : vous pouvez terminer le comptage.
+              </p>
+            )}
+            <ul className="flex flex-col gap-2.5 md:gap-3" data-testid="conflict-to-count-list">
+              {toCountItems.map(renderItemRow)}
+            </ul>
+          </>
         ) : (
           <ul className="flex flex-col gap-2.5 md:gap-3">{displayedItems.map(renderItemRow)}</ul>
         )}
-        {displayedItems.length > 0 && (
-          <div className="flex justify-end">
-            <Button
-              data-testid="btn-complete-run"
-              className="py-3"
-              disabled={!canCompleteRun}
-              aria-disabled={!canCompleteRun}
-              onClick={handleOpenCompletionConfirmation}
-            >
-              {completionLoading ? 'Enregistrement…' : 'Terminer ce comptage'}
-            </Button>
-          </div>
-        )}
+        {!isConflictResolutionMode && displayedItems.length > 0 && completeRunFooter}
       </Card>
+      {isConflictResolutionMode && displayedItems.length > 0 && (
+        <Card className="space-y-4" aria-labelledby="conflict-validated-title">
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 id="conflict-validated-title" className="text-xl font-semibold text-slate-900 dark:text-white">
+                C{countType} validé
+              </h3>
+              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-0.5 text-sm font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+                {formatReferenceCount(validatedItems.length)}
+              </span>
+            </div>
+            <span className="text-sm text-slate-600 dark:text-slate-400">
+              Articles dont le {countType}ᵉ comptage a été confirmé
+            </span>
+          </div>
+          {validatedItems.length === 0 && (
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Appuyez sur OK sur une ligne pour confirmer sa quantité : elle apparaîtra ici.
+            </p>
+          )}
+          <ul className="flex flex-col gap-2.5 md:gap-3" data-testid="conflict-validated-list">
+            {validatedItems.map(renderItemRow)}
+          </ul>
+          {completeRunFooter}
+        </Card>
+      )}
       <dialog
         ref={completionConfirmationDialogRef}
         aria-modal="true"
@@ -2232,14 +2267,6 @@ export const InventorySessionPage = () => {
             <p id="completion-confirmation-description" className="text-sm text-slate-600 dark:text-slate-300">
               Cette action est définitive&nbsp;: une fois validé, ce comptage ne pourra plus être modifié. Êtes-vous certain de vouloir terminer ce comptage&nbsp;?
             </p>
-            {isConflictResolutionMode && toCountItems.length > 0 && (
-              <p
-                className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-medium text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100"
-                data-testid="completion-unvalidated-warning"
-              >
-                {formatUnvalidatedWarning(toCountItems.length)}
-              </p>
-            )}
           </div>
           <div className="mt-6 flex justify-end gap-3">
             <Button type="button" variant="secondary" onClick={handleCancelCompletionConfirmation}>
