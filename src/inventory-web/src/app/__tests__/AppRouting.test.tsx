@@ -71,6 +71,7 @@ const createUseInventoryValue = (overrides: Partial<UseInventoryValue> = {}): Us
   addOrIncrementItem: vi.fn(),
   initializeItems: vi.fn(),
   setQuantity: vi.fn(),
+  setItemValidated: vi.fn(),
   removeItem: vi.fn(),
   reset: vi.fn(),
   clearSession: vi.fn(),

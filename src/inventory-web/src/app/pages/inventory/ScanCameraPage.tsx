@@ -27,7 +27,7 @@ import {
 } from "../../components/inventory/ScanSheets";
 import { formatPieces } from "../../components/inventory/scanFormat";
 import { useInventory } from "../../contexts/InventoryContext";
-import type { InventoryItem, Product } from "../../types/inventory";
+import { CountType, type InventoryItem, type Product } from "../../types/inventory";
 
 import { useCamera, type CameraOptions } from "@/hooks/useCamera";
 import { useScanDuplicateFeedback } from "@/hooks/useScanDuplicateFeedback";
@@ -80,6 +80,8 @@ type UndoToast = {
   detail: string;
   /** Quantité avant validation (`null` : le produit n’était pas encore compté). */
   previousQuantity: number | null;
+  /** Comptage de résolution : la ligne était-elle déjà validée avant cette lecture ? */
+  previouslyValidated: boolean;
 };
 
 const findItem = (items: InventoryItem[], ean: string) =>
@@ -95,6 +97,7 @@ export const ScanCameraPage = () => {
     items,
     addOrIncrementItem,
     setQuantity,
+    setItemValidated,
     removeItem,
     sessionId,
     setSessionId,
@@ -145,6 +148,8 @@ export const ScanCameraPage = () => {
   const ownerUserId = selectedUser?.id?.trim() ?? "";
   const locationId = location?.id?.trim() ?? "";
   const countTypeValue = typeof countType === "number" ? countType : null;
+  const isConflictResolutionMode =
+    countTypeValue !== null && countTypeValue >= CountType.Count3;
   const sessionRunId = typeof sessionId === "string" ? sessionId.trim() : "";
   const [hasCameraBooted, setHasCameraBooted] = useState(false);
 
@@ -633,9 +638,14 @@ export const ScanCameraPage = () => {
         return;
       }
       const { product, code } = current;
-      const previousQuantity =
-        findItem(itemsRef.current, product.ean)?.quantity ?? null;
-      addOrIncrementItem(product, { quantity });
+      const previousItem = findItem(itemsRef.current, product.ean);
+      const previousQuantity = previousItem?.quantity ?? null;
+      // Comptage de résolution : la liste reste figée, et valider la fiche vaut « OK »
+      // pour une référence en écart. Un produit hors liste reste à valider sur l'écran de comptage.
+      addOrIncrementItem(product, { quantity, promote: !isConflictResolutionMode });
+      if (isConflictResolutionMode && previousItem?.hasConflict) {
+        setItemValidated(product.ean, true);
+      }
       const total = (previousQuantity ?? 0) + quantity;
       const sku = product.sku?.trim();
       toastSeqRef.current += 1;
@@ -643,12 +653,20 @@ export const ScanCameraPage = () => {
         id: toastSeqRef.current,
         ean: product.ean,
         previousQuantity,
+        previouslyValidated: Boolean(previousItem?.validatedAt),
         title: `+${quantity} · ${product.name}`,
         detail: `${sku ? `${sku} · ` : ""}total dans la zone : ${total}`,
       });
       closePanelAndResume(code);
     },
-    [addOrIncrementItem, closePanelAndResume, ensureActiveRun, submitting]
+    [
+      addOrIncrementItem,
+      closePanelAndResume,
+      ensureActiveRun,
+      isConflictResolutionMode,
+      setItemValidated,
+      submitting,
+    ]
   );
 
   const handleUndo = useCallback(() => {
@@ -659,9 +677,10 @@ export const ScanCameraPage = () => {
       removeItem(toast.ean);
     } else {
       setQuantity(toast.ean, toast.previousQuantity, { promote: false });
+      setItemValidated(toast.ean, toast.previouslyValidated);
     }
     setToast(null);
-  }, [removeItem, setQuantity, toast]);
+  }, [removeItem, setItemValidated, setQuantity, toast]);
 
   const handleOpenList = useCallback(() => {
     setToast(null);

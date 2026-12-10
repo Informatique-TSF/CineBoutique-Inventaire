@@ -36,6 +36,11 @@ import { useShop } from '@/state/ShopContext'
 
 
 
+/** Durée du surlignage d'une ligne relue au comptage de résolution. */
+const HIGHLIGHT_DURATION_MS = 2500
+
+const formatReferenceCount = (count: number) => `${count} référence${count > 1 ? 's' : ''}`
+
 const DEV_API_UNREACHABLE_HINT =
   "Impossible de joindre l’API : vérifie que le backend tourne (curl http://localhost:8080/healthz) ou que le proxy Vite est actif."
 
@@ -300,6 +305,7 @@ export const InventorySessionPage = () => {
     addOrIncrementItem,
     initializeItems,
     setQuantity,
+    setItemValidated,
     removeItem,
     sessionId,
     setSessionId,
@@ -329,6 +335,7 @@ export const InventorySessionPage = () => {
   const lastSearchedInputRef = useRef<string | null>(null)
   const previousItemCountRef = useRef(items.length)
   const pendingFocusEanRef = useRef<string | null>(null)
+  const [highlightedEan, setHighlightedEan] = useState<string | null>(null)
   const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({})
   const [conflictPrefillStatus, setConflictPrefillStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle')
   const [conflictPrefillError, setConflictPrefillError] = useState<string | null>(null)
@@ -343,8 +350,6 @@ export const InventorySessionPage = () => {
   const resumeCheckStartedRef = useRef(false)
 
   const isConflictResolutionMode = typeof countType === 'number' && countType >= CountType.Count3
-  const canDisplayScanInputs =
-    !isConflictResolutionMode || (typeof countType === 'number' && countType > CountType.Count3)
 
   const updateStatus = useCallback(
     (message: string | null, options?: { tone?: StatusTone }) => {
@@ -743,6 +748,9 @@ export const InventorySessionPage = () => {
   }, [conflictPrefillStatus, isConflictPanelOpen])
 
   const displayedItems = items
+  // Comptage de résolution : les lignes gardent l'ordre initial ; OK les fait passer dans « Déjà validés ».
+  const toCountItems = useMemo(() => items.filter((item) => !item.validatedAt), [items])
+  const validatedItems = useMemo(() => items.filter((item) => Boolean(item.validatedAt)), [items])
 
   useLayoutEffect(() => {
     const scanInputs = document.querySelectorAll<HTMLInputElement>('input[name="scanInput"]')
@@ -893,7 +901,8 @@ export const InventorySessionPage = () => {
       }
 
       setErrorMessage(null)
-      const result = addOrIncrementItem(product, options)
+      // Comptage de résolution : la liste reste figée, un produit relu ne remonte pas en tête.
+      const result = addOrIncrementItem(product, { ...options, promote: !isConflictResolutionMode })
       if (result.status === 'existing') {
         const normalizedEan = product.ean?.trim()
         if (normalizedEan) {
@@ -907,6 +916,7 @@ export const InventorySessionPage = () => {
       addOrIncrementItem,
       ensureActiveRun,
       existingRunId,
+      isConflictResolutionMode,
       setErrorMessage,
       triggerDuplicateFeedback,
       updateStatus,
@@ -1351,8 +1361,25 @@ export const InventorySessionPage = () => {
       })
     }
 
+    if (isConflictResolutionMode) {
+      // La liste ne bouge plus : on amène la ligne relue à l'écran et on la surligne.
+      const row = document.querySelector<HTMLElement>(`[data-testid="scanned-item"][data-ean="${targetEan}"]`)
+      if (row && typeof row.scrollIntoView === 'function') {
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      }
+      setHighlightedEan(targetEan)
+    }
+
     pendingFocusEanRef.current = null
-  }, [items])
+  }, [isConflictResolutionMode, items])
+
+  useEffect(() => {
+    if (!highlightedEan) {
+      return
+    }
+    const timeoutId = window.setTimeout(() => setHighlightedEan(null), HIGHLIGHT_DURATION_MS)
+    return () => window.clearTimeout(timeoutId)
+  }, [highlightedEan])
 
   const handleCompletionModalOk = () => {
     completionDialogRef.current?.close()
@@ -1407,10 +1434,27 @@ export const InventorySessionPage = () => {
     resetPendingRemoval()
   }, [clearQuantityDraft, closeRemovalConfirmation, pendingRemovalItem, removeItem, resetPendingRemoval])
 
+  /**
+   * Comptage de résolution : une référence en écart reste dans la liste à 0 (« compté, il n'y en a pas »)
+   * au lieu d'être retirée. Un produit hors liste peut toujours être retiré en descendant à 0.
+   */
+  const keepsZeroQuantity = useCallback(
+    (ean: string) =>
+      isConflictResolutionMode && Boolean(items.find((entry) => entry.product.ean === ean)?.hasConflict),
+    [isConflictResolutionMode, items],
+  )
+
   const adjustQuantity = (ean: string, delta: number) => {
     const item = items.find((entry) => entry.product.ean === ean)
     if (!item) return
     const nextQuantity = item.quantity + delta
+    if (nextQuantity <= 0 && keepsZeroQuantity(ean)) {
+      if (item.quantity !== 0) {
+        setQuantity(ean, 0, { promote: false })
+      }
+      clearQuantityDraft(ean)
+      return
+    }
     if (nextQuantity <= 0) {
       clearQuantityDraft(ean)
       removeItem(ean)
@@ -1422,7 +1466,7 @@ export const InventorySessionPage = () => {
       return
     }
 
-    setQuantity(ean, nextQuantity)
+    setQuantity(ean, nextQuantity, { promote: !isConflictResolutionMode })
     clearQuantityDraft(ean)
   }
 
@@ -1438,14 +1482,39 @@ export const InventorySessionPage = () => {
       const parsed = Number.parseInt(sanitized, 10)
       if (!Number.isFinite(parsed) || parsed <= 0) {
         clearQuantityDraft(ean)
+        if (keepsZeroQuantity(ean)) {
+          setQuantity(ean, 0, { promote: false })
+          return
+        }
         removeItem(ean)
         return
       }
 
-      setQuantity(ean, parsed)
+      setQuantity(ean, parsed, { promote: !isConflictResolutionMode })
       clearQuantityDraft(ean)
     },
-    [clearQuantityDraft, removeItem, setQuantity],
+    [clearQuantityDraft, isConflictResolutionMode, keepsZeroQuantity, removeItem, setQuantity],
+  )
+
+  const handleEditValidatedItem = useCallback(
+    (ean: string) => {
+      // La ligne revient à sa place dans la liste à compter ; on la montre et on place le curseur sur la quantité.
+      setItemValidated(ean, false)
+      pendingFocusEanRef.current = ean
+    },
+    [setItemValidated],
+  )
+
+  const handleValidateItem = useCallback(
+    (ean: string) => {
+      // Sur iPhone, toucher un bouton ne fait pas perdre le focus au champ : on enregistre la saisie en cours.
+      const draft = quantityDrafts[ean]
+      if (typeof draft === 'string') {
+        commitQuantity(ean, draft)
+      }
+      setItemValidated(ean, true)
+    },
+    [commitQuantity, quantityDrafts, setItemValidated],
   )
 
   const handleQuantityInputChange = useCallback(
@@ -1543,7 +1612,9 @@ export const InventorySessionPage = () => {
     items.length > 0 &&
     (isConflictResolutionMode || hasPositiveQuantity) &&
     !completionLoading &&
-    (!isConflictResolutionMode || conflictPrefillStatus === 'loaded')
+    (!isConflictResolutionMode || conflictPrefillStatus === 'loaded') &&
+    // Comptage de résolution : chaque ligne doit être validée avec OK (à 0 compris) avant de terminer.
+    (!isConflictResolutionMode || toCountItems.length === 0)
 
   const resumeBanner = useMemo(() => {
     if (!restoredDraft) {
@@ -1637,6 +1708,205 @@ export const InventorySessionPage = () => {
     )
   }, [dismissRestoredDraft, handleRestartRun, items.length, restartingRun, restoredDraft, resumeCheck])
 
+  const remainingToValidate = isConflictResolutionMode ? toCountItems.length : 0
+  const completeRunFooter = (
+    <div className="flex flex-col items-end gap-2">
+      {remainingToValidate > 0 && (
+        <p className="text-sm text-slate-600 dark:text-slate-400" data-testid="complete-run-blocked-hint">
+          Encore {formatReferenceCount(remainingToValidate)} à valider avec OK avant de terminer le comptage.
+        </p>
+      )}
+      <Button
+        data-testid="btn-complete-run"
+        className="py-3"
+        disabled={!canCompleteRun}
+        aria-disabled={!canCompleteRun}
+        onClick={handleOpenCompletionConfirmation}
+      >
+        {completionLoading ? 'Enregistrement…' : 'Terminer ce comptage'}
+      </Button>
+    </div>
+  )
+
+  const renderItemRow = (item: InventoryItem) => {
+    const skuDisplay = formatIdentifierForDisplay(item.product.sku)
+    const eanDisplay = formatIdentifierForDisplay(item.product.ean)
+    const subGroupDisplay = normalizeIdentifier(item.product.subGroup)
+    const metadataSegments = [
+      subGroupDisplay ? `Sous-groupe ${subGroupDisplay}` : null,
+      `SKU ${skuDisplay}`,
+      `EAN ${eanDisplay}`,
+    ].filter((segment): segment is string => Boolean(segment))
+
+    let inlineConflictSummary: InlineConflictSummary | null = null
+    if (
+      item.hasConflict &&
+      conflictPrefillStatus === 'loaded' &&
+      inlineConflictSummariesByKey
+    ) {
+      const eanKey = buildConflictLookupKey(item.product.ean)
+      if (eanKey) {
+        inlineConflictSummary = inlineConflictSummariesByKey.get(eanKey) ?? null
+      }
+      if (!inlineConflictSummary) {
+        const skuKey = buildConflictLookupKey(item.product.sku)
+        if (skuKey) {
+          inlineConflictSummary = inlineConflictSummariesByKey.get(skuKey) ?? null
+        }
+      }
+    }
+
+    const showInlineConflicts = Boolean(inlineConflictSummary?.runs.length)
+    const isValidated = Boolean(item.validatedAt)
+    const isHighlighted = highlightedEan === item.product.ean
+    const isOutOfConflictList = isConflictResolutionMode && !item.hasConflict
+    // Comptage de résolution : une ligne validée s'affiche en lecture seule, avec « Modifier ».
+    const showValidatedSummary = isConflictResolutionMode && isValidated
+
+    return (
+      <li
+        key={item.id}
+        className={`rounded-2xl border p-3 shadow-sm transition-colors md:rounded-3xl md:p-4 ${
+          isHighlighted
+            ? 'border-brand-300 bg-brand-50 ring-2 ring-brand-400 dark:border-brand-400 dark:bg-brand-500/10'
+            : showValidatedSummary
+              ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-500/30 dark:bg-emerald-500/10'
+              : 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900/60'
+        }`}
+        data-testid="scanned-item"
+        data-highlighted={isHighlighted ? 'true' : undefined}
+        data-validated={isConflictResolutionMode ? String(isValidated) : undefined}
+        data-item-id={item.id}
+        data-ean={item.product.ean}
+        data-sku={item.product.sku ?? ''}
+      >
+        <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
+            <div className="flex flex-col gap-1 md:flex-1">
+              <p className="text-base font-semibold text-slate-900 dark:text-white sm:text-lg">
+                {item.product.name}
+              </p>
+              <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500 sm:text-xs">
+                {metadataSegments.map((segment) => (
+                  <span key={segment}>{segment}</span>
+                ))}
+              </div>
+              {isOutOfConflictList && !isValidated && (
+                <p
+                  className="mt-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100"
+                  data-testid="out-of-list-notice"
+                >
+                  Ce produit ne fait pas partie des écarts à recompter. Vérifiez la quantité puis validez avec OK.
+                </p>
+              )}
+            </div>
+            <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3 md:flex-none">
+              {showInlineConflicts && inlineConflictSummary && (
+                <div
+                  className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-rose-200/80 bg-rose-50/80 px-3 py-1.5 text-sm font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-100"
+                  data-testid="scanned-item-conflicts"
+                >
+                  {inlineConflictSummary.runs.map((run, index) => (
+                    <Fragment key={run.key}>
+                      <span className="inline-flex items-baseline gap-1">
+                        <span className="text-[11px] font-semibold tracking-wide text-rose-500 dark:text-rose-200">
+                          c{run.countType}
+                        </span>
+                        <span className="text-base leading-none text-rose-700 dark:text-rose-100">
+                          {run.quantity}
+                        </span>
+                      </span>
+                      {index < inlineConflictSummary.runs.length - 1 && (
+                        <span className="text-xs font-normal text-rose-300 dark:text-rose-200/70">/</span>
+                      )}
+                    </Fragment>
+                  ))}
+                </div>
+              )}
+              {showValidatedSummary ? (
+                <>
+                  <span
+                    className="inline-flex items-baseline gap-1.5 text-base font-semibold text-emerald-700 dark:text-emerald-200"
+                    data-testid="validated-quantity"
+                  >
+                    <span aria-hidden>✓</span>
+                    {' '}c{countType}{' '}
+                    <strong className="text-2xl leading-none">{item.quantity}</strong>
+                    {' '}
+                    {item.quantity > 1 ? 'unités' : 'unité'}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="px-5"
+                    onClick={() => handleEditValidatedItem(item.product.ean)}
+                    aria-label={`Modifier ${item.product.name}`}
+                  >
+                    Modifier
+                  </Button>
+                </>
+              ) : (
+              <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.25em] text-slate-400 dark:text-slate-500 sm:hidden">
+                  Quantité
+                </span>
+                <div className="flex items-center gap-2 rounded-xl bg-slate-100 p-2 shadow-inner sm:bg-transparent sm:p-0 sm:shadow-none">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="tap-highlight-none no-focus-ring btn-glyph-center h-10 w-10 text-lg font-semibold sm:h-9 sm:w-9"
+                    onClick={() => adjustQuantity(item.product.ean, -1)}
+                    aria-label="Retirer"
+                  >
+                    −
+                  </Button>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={4}
+                    data-testid="quantity-input"
+                    aria-label={`Quantité pour ${item.product.name}`}
+                    value={quantityDrafts[item.product.ean] ?? String(item.quantity)}
+                    onChange={(event) => handleQuantityInputChange(item.product.ean, event)}
+                    onBlur={(event) => handleQuantityBlur(item.product.ean, event)}
+                    onKeyDown={(event) => handleQuantityKeyDown(item.product.ean, event)}
+                    onFocus={handleQuantityFocus}
+                    onPointerDown={handleQuantityPointerDown}
+                    className="h-11 w-20 rounded-lg border border-slate-300 bg-white text-center text-xl font-bold text-slate-900 shadow-sm outline-none focus-visible:border-brand-400 focus-visible:ring-2 focus-visible:ring-brand-200 dark:border-slate-600 dark:bg-slate-800 dark:text-white"
+                    autoComplete="off"
+                  />
+                  <Button
+                    type="button"
+                    className="tap-highlight-none no-focus-ring btn-glyph-center h-10 w-10 text-lg font-semibold sm:h-9 sm:w-9"
+                    onClick={() => adjustQuantity(item.product.ean, 1)}
+                    aria-label="Ajouter"
+                  >
+                    +
+                  </Button>
+                </div>
+              </div>
+              )}
+              {isConflictResolutionMode && !isValidated && (
+                <Button
+                  type="button"
+                  variant="success"
+                  className="tap-highlight-none no-focus-ring h-11 px-5 text-base font-semibold sm:h-9"
+                  onClick={() => handleValidateItem(item.product.ean)}
+                  data-testid="btn-validate-item"
+                  aria-label={`Valider ${item.product.name}`}
+                >
+                  OK
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      </li>
+    )
+  }
+
   return (
     <div className="flex flex-col gap-6" data-testid="page-session" ref={pageRef}>
       <Card className="space-y-3 md:space-y-4">
@@ -1660,29 +1930,27 @@ export const InventorySessionPage = () => {
           >
             Journal des actions ({logs.length})
           </Button>
-          {canDisplayScanInputs && (
-            <>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => navigate('/inventory/scan-camera')}
-                data-testid="btn-scan-camera"
-              >
-                Scan caméra
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setCatalogueOpen(true)}
-                data-testid="btn-open-catalogue"
-                disabled={!shopId}
-              >
-                Ajout via catalogue
-              </Button>
-            </>
-          )}
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate('/inventory/scan-camera')}
+              data-testid="btn-scan-camera"
+            >
+              Scan caméra
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setCatalogueOpen(true)}
+              data-testid="btn-open-catalogue"
+              disabled={!shopId}
+            >
+              Ajout via catalogue
+            </Button>
+          </>
         </div>
       </div>
         {resumeBanner}
@@ -1770,53 +2038,51 @@ export const InventorySessionPage = () => {
             </div>
           </div>
         )}
-        {canDisplayScanInputs && (
-          <div className="space-y-2">
-            <Input
-              ref={inputRef}
-              name="scanInput"
-              label="Scanner (douchette ou saisie)"
-              placeholder="Saisissez ou scannez un code EAN/RFID"
-              value={scanValue}
-              onChange={handleInputChange}
-              inputMode="text"
-              maxLength={MAX_SCAN_LENGTH}
-              autoComplete="off"
-              aria-invalid={Boolean(scanInputError)}
-              endAdornment={
-                scanValue ? (
-                  <button
-                    type="button"
-                    onClick={handleClearScan}
-                    aria-label="Effacer la saisie"
-                    className="rounded-full p-1 text-(--cb-muted) transition-colors duration-200 hover:text-(--cb-text) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 focus-visible:ring-offset-1 focus-visible:ring-offset-(--cb-surface-soft)"
+        <div className="space-y-2">
+          <Input
+            ref={inputRef}
+            name="scanInput"
+            label="Scanner (douchette ou saisie)"
+            placeholder="Saisissez ou scannez un code EAN/RFID"
+            value={scanValue}
+            onChange={handleInputChange}
+            inputMode="text"
+            maxLength={MAX_SCAN_LENGTH}
+            autoComplete="off"
+            aria-invalid={Boolean(scanInputError)}
+            endAdornment={
+              scanValue ? (
+                <button
+                  type="button"
+                  onClick={handleClearScan}
+                  aria-label="Effacer la saisie"
+                  className="rounded-full p-1 text-(--cb-muted) transition-colors duration-200 hover:text-(--cb-text) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 focus-visible:ring-offset-1 focus-visible:ring-offset-(--cb-surface-soft)"
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    className="h-4 w-4"
                   >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 20 20"
-                      fill="none"
-                      className="h-4 w-4"
-                    >
-                      <path
-                        d="m6 6 8 8m0-8-8 8"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-                ) : null
-              }
-              autoFocus={canDisplayScanInputs}
-            />
-            {scanInputError && (
-              <p className="text-xs text-rose-600 dark:text-rose-300" aria-live="polite">
-                {scanInputError}
-              </p>
-            )}
-          </div>
-        )}
+                    <path
+                      d="m6 6 8 8m0-8-8 8"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              ) : null
+            }
+            autoFocus
+          />
+          {scanInputError && (
+            <p className="text-xs text-rose-600 dark:text-rose-300" aria-live="polite">
+              {scanInputError}
+            </p>
+          )}
+        </div>
         {status && (
           <p
             className={
@@ -1928,7 +2194,9 @@ export const InventorySessionPage = () => {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex flex-col gap-1">
             <h3 className="text-xl font-semibold text-slate-900 dark:text-white">Articles scannés</h3>
-            <span className="text-sm text-slate-600 dark:text-slate-400">{items.length} références</span>
+            <span className="text-sm text-slate-600 dark:text-slate-400">
+              {isConflictResolutionMode ? formatReferenceCount(toCountItems.length) : `${items.length} références`}
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-3 sm:justify-end" />
         </div>
@@ -1942,142 +2210,48 @@ export const InventorySessionPage = () => {
             }
           />
         )}
-        <ul className="flex flex-col gap-2.5 md:gap-3">
-          {displayedItems.map((item) => {
-            const skuDisplay = formatIdentifierForDisplay(item.product.sku)
-            const eanDisplay = formatIdentifierForDisplay(item.product.ean)
-            const subGroupDisplay = normalizeIdentifier(item.product.subGroup)
-            const metadataSegments = [
-              subGroupDisplay ? `Sous-groupe ${subGroupDisplay}` : null,
-              `SKU ${skuDisplay}`,
-              `EAN ${eanDisplay}`,
-            ].filter((segment): segment is string => Boolean(segment))
-
-            let inlineConflictSummary: InlineConflictSummary | null = null
-            if (
-              item.hasConflict &&
-              conflictPrefillStatus === 'loaded' &&
-              inlineConflictSummariesByKey
-            ) {
-              const eanKey = buildConflictLookupKey(item.product.ean)
-              if (eanKey) {
-                inlineConflictSummary = inlineConflictSummariesByKey.get(eanKey) ?? null
-              }
-              if (!inlineConflictSummary) {
-                const skuKey = buildConflictLookupKey(item.product.sku)
-                if (skuKey) {
-                  inlineConflictSummary = inlineConflictSummariesByKey.get(skuKey) ?? null
-                }
-              }
-            }
-
-            const showInlineConflicts = Boolean(inlineConflictSummary?.runs.length)
-
-            return (
-              <li
-                key={item.id}
-                className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm transition-colors dark:border-slate-700 dark:bg-slate-900/60 md:rounded-3xl md:p-4"
-                data-testid="scanned-item"
-                data-item-id={item.id}
-                data-ean={item.product.ean}
-                data-sku={item.product.sku ?? ''}
-              >
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-                    <div className="flex flex-col gap-1 md:flex-1">
-                      <p className="text-base font-semibold text-slate-900 dark:text-white sm:text-lg">
-                        {item.product.name}
-                      </p>
-                      <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500 sm:text-xs">
-                        {metadataSegments.map((segment) => (
-                          <span key={segment}>{segment}</span>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3 md:flex-none">
-                      {showInlineConflicts && inlineConflictSummary && (
-                        <div
-                          className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-rose-200/80 bg-rose-50/80 px-3 py-1.5 text-sm font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-100"
-                          data-testid="scanned-item-conflicts"
-                        >
-                          {inlineConflictSummary.runs.map((run, index) => (
-                            <Fragment key={run.key}>
-                              <span className="inline-flex items-baseline gap-1">
-                                <span className="text-[11px] font-semibold uppercase tracking-wide text-rose-500 dark:text-rose-200">
-                                  C{run.countType}
-                                </span>
-                                <span className="text-base leading-none text-rose-700 dark:text-rose-100">
-                                  {run.quantity}
-                                </span>
-                              </span>
-                              {index < inlineConflictSummary.runs.length - 1 && (
-                                <span className="text-xs font-normal text-rose-300 dark:text-rose-200/70">/</span>
-                              )}
-                            </Fragment>
-                          ))}
-                        </div>
-                      )}
-                      <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-[0.25em] text-slate-400 dark:text-slate-500 sm:hidden">
-                          Quantité
-                        </span>
-                        <div className="flex items-center gap-2 rounded-xl bg-slate-100 p-2 shadow-inner sm:bg-transparent sm:p-0 sm:shadow-none">
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            className="tap-highlight-none no-focus-ring btn-glyph-center h-10 w-10 text-lg font-semibold sm:h-9 sm:w-9"
-                            onClick={() => adjustQuantity(item.product.ean, -1)}
-                            aria-label="Retirer"
-                          >
-                            −
-                          </Button>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            pattern="[0-9]*"
-                            maxLength={4}
-                            data-testid="quantity-input"
-                            aria-label={`Quantité pour ${item.product.name}`}
-                            value={quantityDrafts[item.product.ean] ?? String(item.quantity)}
-                            onChange={(event) => handleQuantityInputChange(item.product.ean, event)}
-                            onBlur={(event) => handleQuantityBlur(item.product.ean, event)}
-                            onKeyDown={(event) => handleQuantityKeyDown(item.product.ean, event)}
-                            onFocus={handleQuantityFocus}
-                            onPointerDown={handleQuantityPointerDown}
-                            className="h-11 w-20 rounded-lg border border-slate-300 bg-white text-center text-xl font-bold text-slate-900 shadow-sm outline-none focus-visible:border-brand-400 focus-visible:ring-2 focus-visible:ring-brand-200 dark:border-slate-600 dark:bg-slate-800 dark:text-white"
-                            autoComplete="off"
-                          />
-                          <Button
-                            type="button"
-                            className="tap-highlight-none no-focus-ring btn-glyph-center h-10 w-10 text-lg font-semibold sm:h-9 sm:w-9"
-                            onClick={() => adjustQuantity(item.product.ean, 1)}
-                            aria-label="Ajouter"
-                          >
-                            +
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </li>
-            )
-          })}
-        </ul>
-        {displayedItems.length > 0 && (
-          <div className="flex justify-end">
-            <Button
-              data-testid="btn-complete-run"
-              className="py-3"
-              disabled={!canCompleteRun}
-              aria-disabled={!canCompleteRun}
-              onClick={handleOpenCompletionConfirmation}
-            >
-              {completionLoading ? 'Enregistrement…' : 'Terminer ce comptage'}
-            </Button>
-          </div>
+        {isConflictResolutionMode && displayedItems.length > 0 ? (
+          <>
+            {toCountItems.length === 0 && (
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Toutes les références sont validées : vous pouvez terminer le comptage.
+              </p>
+            )}
+            <ul className="flex flex-col gap-2.5 md:gap-3" data-testid="conflict-to-count-list">
+              {toCountItems.map(renderItemRow)}
+            </ul>
+          </>
+        ) : (
+          <ul className="flex flex-col gap-2.5 md:gap-3">{displayedItems.map(renderItemRow)}</ul>
         )}
+        {!isConflictResolutionMode && displayedItems.length > 0 && completeRunFooter}
       </Card>
+      {isConflictResolutionMode && displayedItems.length > 0 && (
+        <Card className="space-y-4" aria-labelledby="conflict-validated-title">
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 id="conflict-validated-title" className="text-xl font-semibold text-slate-900 dark:text-white">
+                C{countType} validé
+              </h3>
+              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-0.5 text-sm font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+                {formatReferenceCount(validatedItems.length)}
+              </span>
+            </div>
+            <span className="text-sm text-slate-600 dark:text-slate-400">
+              Articles dont le {countType}ᵉ comptage a été confirmé
+            </span>
+          </div>
+          {validatedItems.length === 0 && (
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Appuyez sur OK sur une ligne pour confirmer sa quantité : elle apparaîtra ici.
+            </p>
+          )}
+          <ul className="flex flex-col gap-2.5 md:gap-3" data-testid="conflict-validated-list">
+            {validatedItems.map(renderItemRow)}
+          </ul>
+          {completeRunFooter}
+        </Card>
+      )}
       <dialog
         ref={completionConfirmationDialogRef}
         aria-modal="true"
