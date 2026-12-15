@@ -5,7 +5,7 @@ namespace CineBoutique.Inventory.Infrastructure.Database.Inventory;
 
 /// <summary>
 /// Photographie brute d'un inventaire de boutique, telle que lue en base, pour les exports de fin d'inventaire.
-/// Elle contient tous les comptages terminés (le dernier par zone et par numéro de comptage), pas seulement le dernier de la zone.
+/// Elle contient tous les comptages terminés de chaque zone, y compris un même numéro de comptage fait deux fois.
 /// </summary>
 public sealed class InventoryExportSnapshot
 {

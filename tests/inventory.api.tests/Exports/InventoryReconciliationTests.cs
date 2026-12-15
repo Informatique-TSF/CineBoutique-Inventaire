@@ -149,6 +149,54 @@ public sealed class InventoryReconciliationTests
     }
 
     [Fact]
+    public void ThirdCountDoneTwice_KeepsWhatTheFirstOneResolved_LikeTheConflictEngine()
+    {
+        // Cas B11 de Marseille (15/12/2026) : un premier C3 règle X, puis un second C3 ne recompte que Y.
+        // Le récap ne gardait que le dernier C3 : X repassait « à revoir » alors que l'appli le donnait résolu.
+        var builder = new SnapshotBuilder()
+            .Zone("B11")
+            .Count("B11", 1, ("X", 5), ("Y", 1))
+            .Count("B11", 2, ("X", 6), ("Y", 3))
+            .Count("B11", 3, ("X", 5), ("Y", 0))
+            .Count("B11", 4, ("Y", 2))
+            .Count("B11", 3, ("Y", 2));
+
+        var result = InventoryReconciliation.Compute(builder.Build());
+
+        var x = result.Products.Single(product => product.Sku == "X");
+        x.Status.Should().Be(ZoneProductStatus.Resolved);
+        x.RetainedQuantity.Should().Be(5);
+        x.ResolvedAtCountType.Should().Be(3);
+        x.DisplayedQuantities[3].Should().Be(5, "seul le premier C3 a recompté X");
+
+        var y = result.Products.Single(product => product.Sku == "Y");
+        y.RetainedQuantity.Should().Be(2);
+        y.DisplayedQuantities[3].Should().Be(2, "le C3 le plus récent qui contient Y");
+
+        result.Zones.Single().ProductsToReview.Should().Be(0);
+        result.IsComplete.Should().BeTrue();
+        result.Stock.Select(stock => (stock.Sku, stock.Quantity, stock.IsImported))
+            .Should().Equal(("X", 5m, true), ("Y", 2m, true));
+    }
+
+    [Fact]
+    public void SecondCountFinishedBeforeTheFirst_IsStillOk()
+    {
+        // C1 et C2 sont souvent comptés en même temps : le C2 peut se terminer avant le C1.
+        var builder = new SnapshotBuilder()
+            .Zone("B01")
+            .Count("B01", 2, ("A", 3), ("B", 4))
+            .Count("B01", 1, ("A", 3), ("B", 5))
+            .Count("B01", 3, ("B", 5));
+
+        var result = InventoryReconciliation.Compute(builder.Build());
+
+        result.IsComplete.Should().BeTrue();
+        CountRecapWorkbookBuilder.DescribeResult(result.Products.Single(product => product.Sku == "A")).Should().Be("OK");
+        result.Products.Single(product => product.Sku == "B").RetainedQuantity.Should().Be(5);
+    }
+
+    [Fact]
     public void ReferenceInSeveralZones_IsSummedOnce()
     {
         var builder = new SnapshotBuilder()
@@ -266,6 +314,26 @@ public sealed class InventoryReconciliationTests
 
         var followUp = workbook.Worksheet(CountRecapWorkbookBuilder.FollowUpSheet);
         followUp.Cell(4, 2).GetString().Should().Be("Inventaire terminé");
+    }
+
+    [Fact]
+    public void RecapWorkbook_ListsBothRuns_WhenACountWasDoneTwice()
+    {
+        var builder = new SnapshotBuilder()
+            .Zone("B11")
+            .Count("B11", 1, ("X", 5), ("Y", 1))
+            .Count("B11", 2, ("X", 6), ("Y", 3))
+            .Count("B11", 3, ("X", 5), ("Y", 0))
+            .Count("B11", 4, ("Y", 2))
+            .Count("B11", 3, ("Y", 2));
+        var snapshot = builder.Build();
+        var result = InventoryReconciliation.Compute(snapshot);
+
+        using var workbook = new XLWorkbook(new MemoryStream(CountRecapWorkbookBuilder.Build(snapshot, result, new DateTimeOffset(BaseTime))));
+
+        var counts = workbook.Worksheet(CountRecapWorkbookBuilder.CountsSheet);
+        counts.Column(2).CellsUsed().Skip(1).Select(cell => cell.GetString())
+            .Should().Equal("C1", "C1", "C2", "C2", "C3", "C3", "C3", "C4");
     }
 
     [Fact]

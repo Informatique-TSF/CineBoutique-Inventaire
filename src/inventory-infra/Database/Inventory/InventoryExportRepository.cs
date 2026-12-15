@@ -22,9 +22,9 @@ WHERE "ShopId" = @ShopId
 ORDER BY UPPER("Code"), "Label";
 """;
 
-    // Comme l'écran d'accueil : le dernier comptage terminé par zone et par numéro de comptage.
+    // Tous les comptages terminés, y compris un numéro de comptage refait : le moteur de conflits les prend tous en compte.
     private const string CompletedRunsSql = """
-SELECT DISTINCT ON (cr."LocationId", cr."CountType")
+SELECT
     cr."Id"             AS "RunId",
     cr."LocationId"     AS "LocationId",
     cr."CountType"      AS "CountType",
@@ -36,7 +36,7 @@ LEFT JOIN "ShopUser" su ON su."Id" = cr."OwnerUserId" AND su."ShopId" = l."ShopI
 WHERE l."ShopId" = @ShopId
   AND l."Disabled" = FALSE
   AND cr."CompletedAtUtc" IS NOT NULL
-ORDER BY cr."LocationId", cr."CountType", cr."CompletedAtUtc" DESC, cr."Id" DESC;
+ORDER BY cr."LocationId", cr."CountType", cr."CompletedAtUtc", cr."Id";
 """;
 
     private const string OpenRunsSql = """
