@@ -388,6 +388,64 @@ public sealed class InventorySummaryAndConflictsTests : IntegrationTestBase
     }
 
     [SkippableFact]
+    public async Task ThirdCount_StaysOnLocationShopProduct_WhenAnotherShopSharesTheEan()
+    {
+        Skip.IfNot(TestEnvironment.IsIntegrationBackendAvailable(), "No Docker/Testcontainers and no TEST_DB_CONN provided.");
+
+        var seeded = await SeedInventoryContextAsync().ConfigureAwait(false);
+        var client = CreateClient();
+
+        await RunCountAsync(client, seeded, seeded.PrimaryUserId, 1, 145m).ConfigureAwait(false);
+        await RunCountAsync(client, seeded, seeded.SecondaryUserId, 2, 73m).ConfigureAwait(false);
+
+        // Cas de l'inventaire de décembre 2026 (zones B08 et B11) : après C1 et C2, le catalogue
+        // d'une autre boutique reçoit la même référence (même SKU, même EAN).
+        var otherShopId = await Fixture.Seeder.CreateShopAsync("Autre Boutique").ConfigureAwait(false);
+        await Fixture.Seeder.CreateProductAsync(otherShopId, "SKU-CONFLICT-001", "Produit Conflit (autre boutique)", seeded.ProductEan).ConfigureAwait(false);
+
+        await RunCountAsync(client, seeded, seeded.PrimaryUserId, 3, 73m).ConfigureAwait(false);
+
+        (await CountLinesOutsideLocationShopAsync(seeded.LocationId).ConfigureAwait(false))
+            .Should().Be(0, "une ligne de comptage doit pointer vers le catalogue de la boutique de la zone");
+
+        var conflictResponse = await client.GetAsync(
+            client.CreateRelativeUri($"/api/conflicts/{seeded.LocationId}")
+        ).ConfigureAwait(false);
+        await conflictResponse.ShouldBeAsync(HttpStatusCode.OK, "conflict detail after third run").ConfigureAwait(false);
+        var conflict = await conflictResponse.Content.ReadFromJsonAsync<ConflictZoneDetailDto>().ConfigureAwait(false);
+        conflict.Should().NotBeNull();
+        conflict!.Items.Should().BeEmpty("C3 = C2 = 73 doit lever l'écart");
+    }
+
+    [SkippableFact]
+    public async Task ConflictDetail_ShowsThirdCountQuantity_WhenAnotherShopSharesTheEan()
+    {
+        Skip.IfNot(TestEnvironment.IsIntegrationBackendAvailable(), "No Docker/Testcontainers and no TEST_DB_CONN provided.");
+
+        var seeded = await SeedInventoryContextAsync().ConfigureAwait(false);
+        var client = CreateClient();
+
+        await RunCountAsync(client, seeded, seeded.PrimaryUserId, 1, 145m).ConfigureAwait(false);
+        await RunCountAsync(client, seeded, seeded.SecondaryUserId, 2, 73m).ConfigureAwait(false);
+
+        var otherShopId = await Fixture.Seeder.CreateShopAsync("Autre Boutique").ConfigureAwait(false);
+        await Fixture.Seeder.CreateProductAsync(otherShopId, "SKU-CONFLICT-001", "Produit Conflit (autre boutique)", seeded.ProductEan).ConfigureAwait(false);
+
+        await RunCountAsync(client, seeded, seeded.PrimaryUserId, 3, 70m).ConfigureAwait(false);
+
+        var conflictResponse = await client.GetAsync(
+            client.CreateRelativeUri($"/api/conflicts/{seeded.LocationId}")
+        ).ConfigureAwait(false);
+        await conflictResponse.ShouldBeAsync(HttpStatusCode.OK, "conflict detail after divergent third run").ConfigureAwait(false);
+        var conflict = await conflictResponse.Content.ReadFromJsonAsync<ConflictZoneDetailDto>().ConfigureAwait(false);
+        conflict.Should().NotBeNull();
+
+        var item = conflict!.Items.Should().ContainSingle().Subject;
+        item.AllCounts.Should().ContainSingle(count => count.CountType == 3)
+            .Which.Quantity.Should().Be(70, "l'écran du comptage doit afficher la quantité saisie au C3");
+    }
+
+    [SkippableFact]
     public async Task Conflicts_AreCleared_WhenThirdCountFocusesOnConflictingItems()
     {
         Skip.IfNot(TestEnvironment.IsIntegrationBackendAvailable(), "No Docker/Testcontainers and no TEST_DB_CONN provided.");
@@ -601,6 +659,25 @@ public sealed class InventorySummaryAndConflictsTests : IntegrationTestBase
         ).ConfigureAwait(false);
         await completeResponse.ShouldBeAsync(HttpStatusCode.OK, "complete run for count");
         return await completeResponse.Content.ReadFromJsonAsync<CompleteInventoryRunResponse>().ConfigureAwait(false);
+    }
+
+    private async Task<int> CountLinesOutsideLocationShopAsync(Guid locationId)
+    {
+        await using var connection = await Fixture.OpenConnectionAsync().ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT COUNT(*)::int
+            FROM "CountLine" cl
+            JOIN "CountingRun" cr ON cr."Id" = cl."CountingRunId"
+            JOIN "Location" l ON l."Id" = cr."LocationId"
+            JOIN "Product" p ON p."Id" = cl."ProductId"
+            WHERE cr."LocationId" = @locationId
+              AND p."ShopId" <> l."ShopId";
+            """,
+            connection);
+        command.Parameters.AddWithValue("locationId", locationId);
+        var result = await command.ExecuteScalarAsync().ConfigureAwait(false);
+        return result is int count ? count : Convert.ToInt32(result, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private async Task InsertCountLineAsync(Guid runId, string ean, decimal quantity)

@@ -658,17 +658,20 @@ WHERE "Id" = @RunId;
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
 
+            // Le même EAN peut exister dans le catalogue de plusieurs boutiques :
+            // une ligne de comptage doit pointer vers la fiche de la boutique de la zone.
             const string selectProductsSql = """
 SELECT "Id", "Ean", "CodeDigits"
 FROM "Product"
-WHERE "Ean" = ANY(@Eans::text[]);
+WHERE "ShopId" = @ShopId
+  AND "Ean" = ANY(@Eans::text[]);
 """;
 
             var productRows = (await connection
                     .QueryAsync<ProductLookupRow>(
                         new CommandDefinition(
                             selectProductsSql,
-                            new { Eans = requestedEans },
+                            new { ShopId = location.ShopId, Eans = requestedEans },
                             transaction,
                             cancellationToken: cancellationToken))
                     .ConfigureAwait(false))
