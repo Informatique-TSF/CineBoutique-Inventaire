@@ -153,6 +153,14 @@ export const decodeCsvBuffer = (
     // forced decoding failed, fall back to automatic detection
   }
 
+  // Un fichier valide en UTF-8 strict est de l'UTF-8 : le score ci-dessous
+  // prend sa ponctuation typographique (’ – …) pour des signes de mauvais
+  // encodage et lui préférait « hybrid » (é lu « Ã© »).
+  const strictUtf8 = decodeWithStrategy("utf-8")
+  if (strictUtf8 !== null) {
+    return { text: strictUtf8, detectedEncoding: "utf-8" }
+  }
+
   let bestText: string | null = null
   let bestEncoding: CsvEncodingOption = "utf-8"
   let bestScore = Number.POSITIVE_INFINITY
