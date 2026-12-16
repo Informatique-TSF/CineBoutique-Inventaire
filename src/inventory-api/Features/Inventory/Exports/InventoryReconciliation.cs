@@ -27,9 +27,14 @@ internal sealed record ReconciledZoneProduct(
     short? ResolvedAtCountType,
     decimal? RetainedQuantity);
 
+/// <summary>
+/// État d'une zone. CompletedRuns : le dernier comptage terminé de chaque numéro.
+/// CompletedRunHistory : tous les comptages terminés, par numéro puis par date, car un numéro peut avoir été refait.
+/// </summary>
 internal sealed record ReconciledZone(
     InventoryExportZone Zone,
     IReadOnlyDictionary<short, InventoryExportRun> CompletedRuns,
+    IReadOnlyList<InventoryExportRun> CompletedRunHistory,
     IReadOnlyList<InventoryExportOpenRun> OpenRuns,
     int ProductsToReview)
 {
@@ -75,7 +80,8 @@ internal sealed record ReconciledStock(
 /// Calcule, à partir de tous les comptages terminés, la quantité retenue par zone et par référence,
 /// puis le stock par référence pour toute la boutique.
 /// La règle est celle du moteur de conflits de l'application (SessionRepository.ResolveConflictsForLocationInternalAsync) :
-/// on parcourt les comptages dans l'ordre et on retient la première quantité vue deux fois.
+/// on parcourt tous les comptages terminés de la zone dans l'ordre où ils ont été terminés, y compris un numéro
+/// de comptage refait, et on retient la première quantité vue deux fois.
 /// Une référence absente du comptage 1 ou 2 compte pour 0 dès qu'un 0 a été saisi pour elle dans la zone.
 /// </summary>
 internal sealed class InventoryReconciliation
@@ -128,22 +134,34 @@ internal sealed class InventoryReconciliation
 
         foreach (var zone in snapshot.Zones)
         {
-            var completedRuns = snapshot.CompletedRuns
+            // Même ordre que le moteur de conflits : date de fin, puis identifiant du comptage.
+            var runsInCompletionOrder = snapshot.CompletedRuns
                 .Where(run => run.LocationId == zone.LocationId)
+                .OrderBy(run => run.CompletedAtUtc)
+                .ThenBy(run => run.RunId)
+                .ToArray();
+
+            var completedRuns = runsInCompletionOrder
                 .GroupBy(run => run.CountType)
-                .ToDictionary(group => group.Key, group => group.OrderByDescending(run => run.CompletedAtUtc).First());
+                .ToDictionary(group => group.Key, group => group.Last());
+
+            var runHistory = runsInCompletionOrder
+                .OrderBy(run => run.CountType)
+                .ThenBy(run => run.CompletedAtUtc)
+                .ToArray();
 
             var openRuns = snapshot.OpenRuns
                 .Where(run => run.LocationId == zone.LocationId)
                 .OrderBy(run => run.CountType)
                 .ToArray();
 
-            var zoneProducts = ReconcileZone(zone, completedRuns, linesByRun);
+            var zoneProducts = ReconcileZone(zone, runsInCompletionOrder, linesByRun);
             products.AddRange(zoneProducts);
 
             zones.Add(new ReconciledZone(
                 zone,
                 completedRuns,
+                runHistory,
                 openRuns,
                 zoneProducts.Count(product => product.Status == ZoneProductStatus.ToReview)));
         }
@@ -185,42 +203,49 @@ internal sealed class InventoryReconciliation
 
     private static List<ReconciledZoneProduct> ReconcileZone(
         InventoryExportZone zone,
-        Dictionary<short, InventoryExportRun> completedRuns,
+        IReadOnlyList<InventoryExportRun> runsInCompletionOrder,
         Dictionary<Guid, InventoryExportLine[]> linesByRun)
     {
-        var doneCountTypes = completedRuns.Keys.OrderBy(countType => countType).ToArray();
-        var hasBaseline = completedRuns.ContainsKey(1) && completedRuns.ContainsKey(2);
+        var doneCountTypes = runsInCompletionOrder
+            .Select(run => run.CountType)
+            .Distinct()
+            .OrderBy(countType => countType)
+            .ToArray();
+        var hasBaseline = doneCountTypes.Contains((short)1) && doneCountTypes.Contains((short)2);
 
-        var quantitiesByProduct = new Dictionary<Guid, (InventoryExportLine Reference, Dictionary<short, decimal> Quantities)>();
+        var observationsByProduct = new Dictionary<Guid, (InventoryExportLine Reference, List<(short CountType, decimal Quantity)> Observations)>();
 
-        foreach (var countType in doneCountTypes)
+        foreach (var run in runsInCompletionOrder)
         {
-            if (!linesByRun.TryGetValue(completedRuns[countType].RunId, out var runLines))
+            if (!linesByRun.TryGetValue(run.RunId, out var runLines))
             {
                 continue;
             }
 
-            foreach (var line in runLines)
+            foreach (var productLines in runLines.GroupBy(line => line.ProductId))
             {
-                if (!quantitiesByProduct.TryGetValue(line.ProductId, out var entry))
+                if (!observationsByProduct.TryGetValue(productLines.Key, out var entry))
                 {
-                    entry = (line, new Dictionary<short, decimal>());
-                    quantitiesByProduct[line.ProductId] = entry;
+                    entry = (productLines.First(), new List<(short CountType, decimal Quantity)>());
+                    observationsByProduct[productLines.Key] = entry;
                 }
 
-                entry.Quantities[countType] = entry.Quantities.TryGetValue(countType, out var existing)
-                    ? existing + line.Quantity
-                    : line.Quantity;
+                entry.Observations.Add((run.CountType, productLines.Sum(line => line.Quantity)));
             }
         }
 
-        var results = new List<ReconciledZoneProduct>(quantitiesByProduct.Count);
+        var results = new List<ReconciledZoneProduct>(observationsByProduct.Count);
 
-        foreach (var (productId, (reference, quantities)) in quantitiesByProduct)
+        foreach (var (productId, (reference, observations)) in observationsByProduct)
         {
             var (status, resolvedAt, retained) = hasBaseline
-                ? Resolve(doneCountTypes, quantities)
+                ? Resolve(observations)
                 : (ZoneProductStatus.WaitingBaseline, (short?)null, (decimal?)null);
+
+            // Pour un numéro de comptage refait, on affiche le dernier comptage de ce numéro qui contient la référence.
+            var quantities = observations
+                .GroupBy(observation => observation.CountType)
+                .ToDictionary(group => group.Key, group => group.Last().Quantity);
 
             var displayed = BuildDisplayedQuantities(doneCountTypes, quantities);
 
@@ -247,24 +272,21 @@ internal sealed class InventoryReconciliation
     }
 
     private static (ZoneProductStatus Status, short? ResolvedAt, decimal? Retained) Resolve(
-        short[] doneCountTypes,
-        Dictionary<short, decimal> quantities)
+        IReadOnlyList<(short CountType, decimal Quantity)> observationsInCompletionOrder)
     {
-        // Observations réelles, dans l'ordre des comptages.
-        var observations = doneCountTypes
-            .Where(quantities.ContainsKey)
-            .Select(countType => (CountType: countType, Quantity: quantities[countType]))
-            .ToList();
+        var sequence = observationsInCompletionOrder.ToList();
 
         // Absent du comptage 1 ou 2 : compte pour 0 si un 0 a été saisi (même règle que les conflits).
-        var missingBaseline = BaselineCountTypes.Where(countType => !quantities.ContainsKey(countType)).ToArray();
-        if (missingBaseline.Length > 0 && observations.Any(observation => observation.Quantity == 0m))
+        var missingBaseline = BaselineCountTypes
+            .Where(countType => sequence.All(observation => observation.CountType != countType))
+            .ToArray();
+        if (missingBaseline.Length > 0 && sequence.Any(observation => observation.Quantity == 0m))
         {
-            observations.InsertRange(0, missingBaseline.Select(countType => (CountType: countType, Quantity: 0m)));
+            sequence.InsertRange(0, missingBaseline.Select(countType => (CountType: countType, Quantity: 0m)));
         }
 
         var seen = new HashSet<decimal>();
-        foreach (var observation in observations)
+        foreach (var observation in sequence)
         {
             if (!seen.Add(observation.Quantity))
             {

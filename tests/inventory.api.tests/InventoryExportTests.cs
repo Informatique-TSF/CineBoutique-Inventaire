@@ -84,6 +84,33 @@ public sealed class InventoryExportTests : IntegrationTestBase
     }
 
     [SkippableFact]
+    public async Task StockImport_KeepsTheFirstThirdCount_WhenTheThirdCountWasRedone()
+    {
+        // Cas B11 de Marseille (15/12/2026) : le premier C3 règle A, un second C3 ne recompte que B.
+        Skip.IfNot(TestEnvironment.IsIntegrationBackendAvailable(), "No Docker/Testcontainers and no TEST_DB_CONN provided.");
+
+        var seeded = await SeedTwoZoneShopAsync("MAR").ConfigureAwait(false);
+        var client = CreateClient();
+
+        await RunCountAsync(client, seeded, seeded.Zone1, seeded.FirstUser, 1, ("A", 5m), ("B", 1m)).ConfigureAwait(false);
+        await RunCountAsync(client, seeded, seeded.Zone1, seeded.SecondUser, 2, ("A", 6m), ("B", 3m)).ConfigureAwait(false);
+        await RunCountAsync(client, seeded, seeded.Zone1, seeded.FirstUser, 3, ("A", 5m), ("B", 0m)).ConfigureAwait(false);
+        await RunCountAsync(client, seeded, seeded.Zone1, seeded.SecondUser, 4, ("B", 2m)).ConfigureAwait(false);
+        await RunCountAsync(client, seeded, seeded.Zone1, seeded.FirstUser, 3, ("B", 2m)).ConfigureAwait(false);
+        await RunCountAsync(client, seeded, seeded.Zone2, seeded.FirstUser, 1, ("A", 2m)).ConfigureAwait(false);
+        await RunCountAsync(client, seeded, seeded.Zone2, seeded.SecondUser, 2, ("A", 2m)).ConfigureAwait(false);
+
+        var response = await client.GetAsync(
+            client.CreateRelativeUri($"/api/shops/{seeded.ShopId}/reports/inventory/stock-import.csv")
+        ).ConfigureAwait(false);
+
+        await response.ShouldBeAsync(HttpStatusCode.OK, "stock import csv").ConfigureAwait(false);
+        var lines = (await response.Content.ReadAsStringAsync().ConfigureAwait(false)).Split("\r\n");
+        lines.Skip(1).Where(line => line.Length > 0).Select(line => string.Join(';', line.Split(';').Take(3)))
+            .Should().Equal("MAR;A;7", "MAR;B;2");
+    }
+
+    [SkippableFact]
     public async Task StockImport_IsRefused_WhileTheInventoryIsNotFinished()
     {
         Skip.IfNot(TestEnvironment.IsIntegrationBackendAvailable(), "No Docker/Testcontainers and no TEST_DB_CONN provided.");

@@ -181,7 +181,7 @@ internal static class CountRecapWorkbookBuilder
         {
             var zoneLabel = InventoryReconciliation.FormatZoneLabel(zone.Zone);
 
-            foreach (var run in zone.CompletedRuns.Values.OrderBy(run => run.CountType))
+            foreach (var run in zone.CompletedRunHistory)
             {
                 var runLines = linesByRun.TryGetValue(run.RunId, out var found) ? found : Array.Empty<InventoryExportLine>();
 
