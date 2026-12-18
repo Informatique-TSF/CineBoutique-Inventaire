@@ -214,6 +214,7 @@ Ces index sont créés par les migrations et doivent rester synchronisés avec l
 
 - Boutiques insérées par la baseline : `CinéBoutique Saint-Denis` (boutique), `CinéBoutique Belgique` (boutique), `Lumière Saint-Denis`, `Lumière Marseille`, `Lumière Montpellier`, `Lumière Bordeaux`, `Lumière Belgique` (type `lumiere`).
 - Zones par défaut : 39 emplacements `B1` à `B20` et `S1` à `S19` rattachés à `CinéBoutique Saint-Denis` (colonne `Disabled` positionnée à `false`).
+- Migration `20261218090000` (`AddShopCineBoutiqueValmy`) : boutique `CinéBoutique Valmy` (type `boutique`) avec les mêmes comptes que `CinéBoutique Saint-Denis` (comptes actifs copiés au moment de la migration), plus un `Administrateur` si aucun administrateur actif n'a été copié. Ni zone, ni catalogue, ni code office : ils se renseignent dans l'administration. L'application n'ayant pas d'écran de création de boutique, une nouvelle boutique passe par une migration de ce type, qui doit créer au moins son administrateur.
 - Aucune donnée produit ni utilisateur n'est injectée automatiquement en dehors de ces seeds ; les jeux de données de démo restent fournis par les scripts/applications existantes (ex. `InventoryDataSeeder`).
 
 ## Baseline et reprise d'un existant
