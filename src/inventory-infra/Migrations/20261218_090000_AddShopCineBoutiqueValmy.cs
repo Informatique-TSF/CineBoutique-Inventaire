@@ -5,9 +5,10 @@ namespace CineBoutique.Inventory.Infrastructure.Migrations;
 /// <summary>
 /// Ajoute la boutique « CinéBoutique Valmy » (demande d'Arnaud, décembre 2026).
 /// L'application n'a pas d'écran de création de boutique, et une boutique sans administrateur est inutilisable :
-/// seul un administrateur de la boutique peut y créer des utilisateurs. La migration crée donc aussi les comptes,
-/// sur le modèle des autres boutiques de province (un administrateur et trois utilisateurs).
-/// Restent à faire dans l'administration de l'application : zones, catalogue, code office MCS, noms des utilisateurs.
+/// seul un administrateur de la boutique peut y créer des utilisateurs. La migration crée donc aussi les comptes :
+/// les mêmes que CinéBoutique Saint-Denis (comptes actifs au moment de la migration, même rôle administrateur),
+/// et un « Administrateur » si aucun administrateur actif n'a été copié (base neuve, par exemple).
+/// Restent à faire dans l'administration de l'application : zones, catalogue, code office MCS.
 /// </summary>
 [Migration(20261218090000)]
 public sealed class AddShopCineBoutiqueValmy : Migration
@@ -22,20 +23,34 @@ WHERE NOT EXISTS (
 );
 
 INSERT INTO "ShopUser" ("Id", "ShopId", "Login", "DisplayName", "IsAdmin", "Secret_Hash", "Disabled")
-SELECT uuid_generate_v4(), s."Id", u.login, u.display_name, u.is_admin, '', FALSE
-FROM "Shop" AS s
-CROSS JOIN (VALUES
-    ('administrateur', 'Administrateur', TRUE),
-    ('utilisateur-valmy-1', 'Utilisateur Valmy 1', FALSE),
-    ('utilisateur-valmy-2', 'Utilisateur Valmy 2', FALSE),
-    ('utilisateur-valmy-3', 'Utilisateur Valmy 3', FALSE)
-) AS u(login, display_name, is_admin)
-WHERE LOWER(s."Name") = LOWER('CinéBoutique Valmy')
+SELECT uuid_generate_v4(), valmy."Id", su."Login", su."DisplayName", su."IsAdmin", su."Secret_Hash", FALSE
+FROM "Shop" AS valmy
+JOIN "Shop" AS saint_denis ON LOWER(saint_denis."Name") = LOWER('CinéBoutique Saint-Denis')
+JOIN "ShopUser" AS su ON su."ShopId" = saint_denis."Id" AND su."Disabled" = FALSE
+WHERE LOWER(valmy."Name") = LOWER('CinéBoutique Valmy')
   AND NOT EXISTS (
       SELECT 1
-      FROM "ShopUser" AS su
-      WHERE su."ShopId" = s."Id"
-        AND (su."DisplayName" = u.display_name OR LOWER(su."Login") = LOWER(u.login))
+      FROM "ShopUser" AS existing
+      WHERE existing."ShopId" = valmy."Id"
+        AND (existing."DisplayName" = su."DisplayName" OR LOWER(existing."Login") = LOWER(su."Login"))
+  );
+
+INSERT INTO "ShopUser" ("Id", "ShopId", "Login", "DisplayName", "IsAdmin", "Secret_Hash", "Disabled")
+SELECT uuid_generate_v4(), valmy."Id", 'administrateur', 'Administrateur', TRUE, '', FALSE
+FROM "Shop" AS valmy
+WHERE LOWER(valmy."Name") = LOWER('CinéBoutique Valmy')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM "ShopUser" AS existing
+      WHERE existing."ShopId" = valmy."Id"
+        AND existing."IsAdmin" = TRUE
+        AND existing."Disabled" = FALSE
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM "ShopUser" AS existing
+      WHERE existing."ShopId" = valmy."Id"
+        AND (existing."DisplayName" = 'Administrateur' OR LOWER(existing."Login") = 'administrateur')
   );
 """);
     }
